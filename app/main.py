@@ -1,7 +1,9 @@
 
 from fastapi import FastAPI
 
-# Create our FastAPI application
+from app.api.conversations import router as conversations_router
+
+
 app = FastAPI(
     title="Dellivery NDR Rescue",
     description="AI-powered delivery failure recovery system",
@@ -22,3 +24,6 @@ def health_check():
     return {
         "status": "healthy"
     }
+
+
+app.include_router(conversations_router)

@@ -24,14 +24,12 @@ class RateLimiter:
             with self.lock:
                 now = time.monotonic()
 
-                # Remove expired request timestamps
                 while (
                     self.request_times
                     and now - self.request_times[0] >= self.window_seconds
                 ):
                     self.request_times.popleft()
 
-                # Allow the request if under the limit
                 if len(self.request_times) < self.max_requests:
                     self.request_times.append(now)
                     return
@@ -47,9 +45,15 @@ class RateLimiter:
 class TMSClient:
     """Client for communicating with the Dellivery TMS API."""
 
-    def __init__(self):
-        self.base_url = settings.TMS_BASE_URL.rstrip("/")
-        self.api_key = settings.TMS_API_KEY
+    def __init__(self, base_url=None, api_key=None):
+        self.base_url = (
+            base_url or settings.TMS_BASE_URL
+        ).rstrip("/")
+
+        self.api_key = (
+            api_key if api_key is not None
+            else settings.TMS_API_KEY
+        )
 
         self.headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -71,7 +75,6 @@ class TMSClient:
         max_attempts = 3
 
         for attempt in range(1, max_attempts + 1):
-
             self.rate_limiter.acquire()
 
             try:
@@ -81,9 +84,7 @@ class TMSClient:
                     timeout=15.0
                 )
 
-                # Handle rate limiting
                 if response.status_code == 429:
-
                     if attempt == max_attempts:
                         response.raise_for_status()
 
@@ -97,9 +98,7 @@ class TMSClient:
                     time.sleep(wait_time)
                     continue
 
-                # Handle temporary server errors
                 if response.status_code in (500, 502, 503, 504):
-
                     if attempt == max_attempts:
                         response.raise_for_status()
 
@@ -110,7 +109,6 @@ class TMSClient:
                 return response.json()
 
             except (httpx.TimeoutException, httpx.NetworkError):
-
                 if attempt == max_attempts:
                     raise
 
@@ -126,7 +124,6 @@ class TMSClient:
         page = 1
 
         while page is not None:
-
             url = f"{self.base_url}/v1/ndr"
 
             params = {
@@ -138,7 +135,6 @@ class TMSClient:
             max_attempts = 3
 
             for attempt in range(1, max_attempts + 1):
-
                 self.rate_limiter.acquire()
 
                 try:
@@ -149,9 +145,7 @@ class TMSClient:
                         timeout=15.0
                     )
 
-                    # Handle rate limiting
                     if response.status_code == 429:
-
                         if attempt == max_attempts:
                             response.raise_for_status()
 
@@ -165,9 +159,7 @@ class TMSClient:
                         time.sleep(wait_time)
                         continue
 
-                    # Handle temporary server errors
                     if response.status_code in (500, 502, 503, 504):
-
                         if attempt == max_attempts:
                             response.raise_for_status()
 
@@ -175,19 +167,14 @@ class TMSClient:
                         continue
 
                     response.raise_for_status()
-
                     data = response.json()
 
-                    # Add records from the current page
                     all_ndrs.extend(data.get("ndrs", []))
-
-                    # Move to the next page
                     page = data.get("next_page")
 
                     break
 
                 except (httpx.TimeoutException, httpx.NetworkError):
-
                     if attempt == max_attempts:
                         raise
 
@@ -209,7 +196,6 @@ class TMSClient:
         if not idempotency_key:
             raise ValueError("An idempotency key is required.")
 
-        # Reuse the same key for every retry
         request_headers = {
             **self.headers,
             "Idempotency-Key": idempotency_key
@@ -218,7 +204,6 @@ class TMSClient:
         max_attempts = 3
 
         for attempt in range(1, max_attempts + 1):
-
             self.rate_limiter.acquire()
 
             try:
@@ -229,9 +214,7 @@ class TMSClient:
                     timeout=15.0
                 )
 
-                # Handle rate limiting
                 if response.status_code == 429:
-
                     if attempt == max_attempts:
                         response.raise_for_status()
 
@@ -245,9 +228,7 @@ class TMSClient:
                     time.sleep(wait_time)
                     continue
 
-                # Handle temporary server errors
                 if response.status_code in (500, 502, 503, 504):
-
                     if attempt == max_attempts:
                         response.raise_for_status()
 
@@ -258,7 +239,6 @@ class TMSClient:
                 return response.json()
 
             except (httpx.TimeoutException, httpx.NetworkError):
-
                 if attempt == max_attempts:
                     raise
 
@@ -288,7 +268,6 @@ class TMSClient:
             idempotency_key=idempotency_key
         )
 
-    
     def update_address(
         self,
         awb: str,
@@ -315,7 +294,6 @@ class TMSClient:
             idempotency_key=idempotency_key
         )
 
-    
     def convert_to_prepaid(
         self,
         awb: str,
@@ -335,7 +313,6 @@ class TMSClient:
             idempotency_key=idempotency_key
         )
 
-    
     def mark_rto(
         self,
         awb: str,
@@ -356,7 +333,6 @@ class TMSClient:
             idempotency_key=idempotency_key
         )
 
-    
     def opt_out_customer(
         self,
         awb: str,
@@ -374,7 +350,6 @@ class TMSClient:
             idempotency_key=idempotency_key
         )
 
-    
     def check_pincode_serviceability(self, pincode: str):
         """Check whether a pincode is serviceable through TMS."""
 
@@ -385,11 +360,9 @@ class TMSClient:
             raise ValueError("TMS API key is not configured.")
 
         url = f"{self.base_url}/v1/pincodes/{pincode}"
-
         max_attempts = 3
 
         for attempt in range(1, max_attempts + 1):
-
             self.rate_limiter.acquire()
 
             try:
@@ -403,9 +376,7 @@ class TMSClient:
                     if attempt == max_attempts:
                         response.raise_for_status()
 
-                    retry_after = response.headers.get(
-                        "Retry-After", "1"
-                    )
+                    retry_after = response.headers.get("Retry-After", "1")
 
                     try:
                         wait_time = max(0, int(retry_after))

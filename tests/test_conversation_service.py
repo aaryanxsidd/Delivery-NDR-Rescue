@@ -109,3 +109,109 @@ def test_service_handles_customer_refusal():
 
     assert decision.action == ActionType.RTO
     mock_tms.mark_rto.assert_called_once()
+
+
+def test_service_handles_address_update_failure():
+    service, mock_tms = create_service()
+
+    mock_tms.check_pincode_serviceability.return_value = {
+        "serviceable": True
+    }
+
+    mock_tms.update_address.side_effect = Exception("TMS unavailable")
+
+    service.process_message("TEST123", "My address is wrong")
+
+    service.process_message(
+        "TEST123",
+        "Flat 302, Shanti Apartments, near SBI ATM, 411021"
+    )
+
+    decision = service.process_message("TEST123", "Yes, correct")
+
+    assert decision.action == ActionType.ADDRESS_UPDATE
+    assert "couldn't update" in decision.response.lower()
+    mock_tms.update_address.assert_called_once()
+
+
+def test_service_handles_prepaid_failure():
+    service, mock_tms = create_service()
+
+    mock_tms.convert_to_prepaid.side_effect = Exception(
+        "TMS unavailable"
+    )
+
+    decision = service.process_message(
+        "TEST123",
+        "I want to pay online"
+    )
+
+    assert decision.action == ActionType.PREPAID
+    assert "couldn't process" in decision.response.lower()
+    mock_tms.convert_to_prepaid.assert_called_once()
+
+
+def test_service_handles_reattempt_failure():
+    service, mock_tms = create_service()
+
+    mock_tms.reattempt_shipment.side_effect = Exception(
+        "TMS unavailable"
+    )
+
+    # Simulate a complete reattempt decision from the agent.
+    from unittest.mock import patch
+    from app.models.agent_decision import AgentDecision
+
+    decision_from_agent = AgentDecision(
+        action=ActionType.REATTEMPT,
+        response="Your delivery has been scheduled.",
+        language="English",
+        date="2026-12-27",
+        slot="morning"
+    )
+
+    with patch.object(
+        service.agent,
+        "process_message",
+        return_value=decision_from_agent
+    ):
+        decision = service.process_message(
+            "TEST123",
+            "Please schedule my delivery"
+        )
+
+    assert "couldn't schedule" in decision.response.lower()
+    mock_tms.reattempt_shipment.assert_called_once()
+
+
+def test_service_handles_pincode_check_failure():
+    service, mock_tms = create_service()
+
+    mock_tms.check_pincode_serviceability.side_effect = Exception(
+        "TMS unavailable"
+    )
+
+    service.process_message("TEST123", "My address is wrong")
+
+    decision = service.process_message(
+        "TEST123",
+        "Flat 302, Shanti Apartments, near SBI ATM, 411021"
+    )
+
+    assert decision.action == ActionType.CHECK_SERVICEABILITY
+    assert "unable to verify" in decision.response.lower()
+    mock_tms.update_address.assert_not_called()
+
+
+def test_service_handles_opt_out_failure():
+    service, mock_tms = create_service()
+
+    mock_tms.opt_out_customer.side_effect = Exception(
+        "TMS unavailable"
+    )
+
+    decision = service.process_message("TEST123", "STOP")
+
+    assert decision.action == ActionType.OPT_OUT
+    assert "couldn't complete" in decision.response.lower()
+    mock_tms.opt_out_customer.assert_called_once()
