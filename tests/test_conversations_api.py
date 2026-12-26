@@ -299,3 +299,120 @@ def test_conversation_recovers_after_restart(client, monkeypatch):
 
     # Confirm the service was recreated.
     assert conversation_id in conversations_api.active_services
+
+
+def test_human_takeover_suppresses_ai_responses(client, monkeypatch):
+    """Customer messages should be saved without invoking the AI."""
+
+    calls = {"count": 0}
+
+    def process_message(awb, message):
+        calls["count"] += 1
+        return SimpleNamespace(
+            action=ActionType.REDIRECT,
+            response="AI response"
+        )
+
+    service = make_fake_service()
+    service.process_message = process_message
+
+    monkeypatch.setattr(
+        conversations_api,
+        "create_conversation_service",
+        lambda api_key: service
+    )
+
+    # Create a conversation.
+    create_response = client.post(
+        "/api/eval/conversations",
+        json={"awb": "TEST123", "tms_api_key": "test-key"}
+    )
+
+    conversation_id = create_response.json()["conversation_id"]
+
+    # Enable human takeover.
+    takeover_response = client.post(
+        f"/api/ops/conversations/{conversation_id}/takeover"
+    )
+
+    assert takeover_response.status_code == 200
+    assert takeover_response.json()["human_takeover"] is True
+
+    # Send a customer message.
+    message_response = client.post(
+        f"/api/eval/conversations/{conversation_id}/messages",
+        json={"text": "Where is my order?"}
+    )
+
+    assert message_response.status_code == 200
+    assert message_response.json()["messages"] == []
+    assert message_response.json()["human_takeover"] is True
+
+    # AI must not have processed the message.
+    assert calls["count"] == 0
+
+    # Customer message must still be saved.
+    messages = conversations_api.database.get_messages(
+        conversation_id
+    )
+
+    assert messages[-1]["sender"] == "customer"
+    assert messages[-1]["message_text"] == "Where is my order?"
+
+
+def test_releasing_takeover_restores_ai_responses(client, monkeypatch):
+    """After release, the automated agent should process messages."""
+
+    calls = {"count": 0}
+
+    def process_message(awb, message):
+        calls["count"] += 1
+        return SimpleNamespace(
+            action=ActionType.REDIRECT,
+            response="AI response restored"
+        )
+
+    service = make_fake_service()
+    service.process_message = process_message
+
+    monkeypatch.setattr(
+        conversations_api,
+        "create_conversation_service",
+        lambda api_key: service
+    )
+
+    # Create a conversation.
+    create_response = client.post(
+        "/api/eval/conversations",
+        json={"awb": "TEST456", "tms_api_key": "test-key"}
+    )
+
+    conversation_id = create_response.json()["conversation_id"]
+
+    # Enable takeover.
+    takeover_response = client.post(
+        f"/api/ops/conversations/{conversation_id}/takeover"
+    )
+
+    assert takeover_response.status_code == 200
+
+    # Release takeover.
+    release_response = client.post(
+        f"/api/ops/conversations/{conversation_id}/release"
+    )
+
+    assert release_response.status_code == 200
+    assert release_response.json()["human_takeover"] is False
+
+    # Send a new message.
+    message_response = client.post(
+        f"/api/eval/conversations/{conversation_id}/messages",
+        json={"text": "Please help me"}
+    )
+
+    assert message_response.status_code == 200
+    assert message_response.json()["messages"][0]["text"] == (
+        "AI response restored"
+    )
+
+    assert calls["count"] == 1

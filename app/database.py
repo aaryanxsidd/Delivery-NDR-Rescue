@@ -37,7 +37,9 @@ def init_db():
                 awb TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 agent_state TEXT NOT NULL DEFAULT 'idle',
-                agent_address TEXT
+                agent_address TEXT,
+                human_takeover INTEGER NOT NULL DEFAULT 0,
+                resolution_status TEXT NOT NULL DEFAULT 'open'
             )
         """)
 
@@ -60,7 +62,6 @@ def init_db():
             )
         """)
 
-        # Store pending delivery reattempt confirmations.
         connection.execute("""
             CREATE TABLE IF NOT EXISTS pending_reattempts (
                 conversation_id TEXT PRIMARY KEY,
@@ -74,7 +75,7 @@ def init_db():
             )
         """)
 
-        # Migrate existing databases by adding missing columns.
+        # Migrate existing databases safely.
         columns = {
             row["name"]
             for row in connection.execute(
@@ -94,6 +95,18 @@ def init_db():
                 ADD COLUMN agent_address TEXT
             """)
 
+        if "human_takeover" not in columns:
+            connection.execute("""
+                ALTER TABLE conversations
+                ADD COLUMN human_takeover INTEGER NOT NULL DEFAULT 0
+            """)
+
+        if "resolution_status" not in columns:
+            connection.execute("""
+                ALTER TABLE conversations
+                ADD COLUMN resolution_status TEXT NOT NULL DEFAULT 'open'
+            """)
+
 
 def create_conversation(conversation_id: str, awb: str):
     """Save a new conversation."""
@@ -106,9 +119,11 @@ def create_conversation(conversation_id: str, awb: str):
                 awb,
                 created_at,
                 agent_state,
-                agent_address
+                agent_address,
+                human_takeover,
+                resolution_status
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 conversation_id,
@@ -120,7 +135,9 @@ def create_conversation(conversation_id: str, awb: str):
                     "landmark": None,
                     "city": None,
                     "pincode": None
-                })
+                }),
+                0,
+                "open"
             )
         )
 
@@ -154,7 +171,83 @@ def get_conversation(conversation_id: str):
                 "pincode": None
             }
 
+        conversation["human_takeover"] = bool(
+            conversation["human_takeover"]
+        )
+
         return conversation
+
+
+def list_conversations(
+    status: str | None = None,
+    search: str | None = None,
+    limit: int = 50,
+    offset: int = 0
+):
+    """List conversations with optional filtering and pagination."""
+
+    query = """
+        SELECT
+            c.conversation_id,
+            c.awb,
+            c.created_at,
+            c.agent_state,
+            c.human_takeover,
+            c.resolution_status,
+            (
+                SELECT m.message_text
+                FROM messages m
+                WHERE m.conversation_id = c.conversation_id
+                ORDER BY m.id DESC
+                LIMIT 1
+            ) AS last_message,
+            (
+                SELECT m.created_at
+                FROM messages m
+                WHERE m.conversation_id = c.conversation_id
+                ORDER BY m.id DESC
+                LIMIT 1
+            ) AS last_message_at
+        FROM conversations c
+        WHERE 1 = 1
+    """
+
+    params = []
+
+    if status:
+        query += " AND c.resolution_status = ?"
+        params.append(status)
+
+    if search:
+        query += """
+            AND (
+                c.awb LIKE ?
+                OR c.conversation_id LIKE ?
+            )
+        """
+        search_pattern = f"%{search}%"
+        params.extend([search_pattern, search_pattern])
+
+    query += """
+        ORDER BY c.created_at DESC
+        LIMIT ? OFFSET ?
+    """
+
+    params.extend([limit, offset])
+
+    with get_connection() as connection:
+        results = connection.execute(
+            query,
+            params
+        ).fetchall()
+
+        return [
+            {
+                **dict(row),
+                "human_takeover": bool(row["human_takeover"])
+            }
+            for row in results
+        ]
 
 
 def update_agent_state(
@@ -178,6 +271,93 @@ def update_agent_state(
                 conversation_id
             )
         )
+
+
+def set_human_takeover(
+    conversation_id: str,
+    enabled: bool
+):
+    """Enable or release human takeover."""
+
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE conversations
+            SET human_takeover = ?
+            WHERE conversation_id = ?
+            """,
+            (int(enabled), conversation_id)
+        )
+
+        return cursor.rowcount > 0
+
+
+def update_resolution_status(
+    conversation_id: str,
+    status: str
+):
+    """Update the operational resolution status."""
+
+    allowed_statuses = {
+        "open",
+        "awaiting_action",
+        "resolved"
+    }
+
+    if status not in allowed_statuses:
+        raise ValueError("Invalid resolution status")
+
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE conversations
+            SET resolution_status = ?
+            WHERE conversation_id = ?
+            """,
+            (status, conversation_id)
+        )
+
+        return cursor.rowcount > 0
+
+
+def get_dashboard_metrics():
+    """Calculate basic operational metrics from local data."""
+
+    with get_connection() as connection:
+        result = connection.execute("""
+            SELECT
+                COUNT(*) AS total_conversations,
+
+                SUM(
+                    CASE
+                        WHEN resolution_status = 'resolved'
+                        THEN 1 ELSE 0
+                    END
+                ) AS resolved_conversations,
+
+                SUM(
+                    CASE
+                        WHEN resolution_status = 'awaiting_action'
+                        THEN 1 ELSE 0
+                    END
+                ) AS awaiting_action,
+
+                SUM(
+                    CASE
+                        WHEN human_takeover = 1
+                        THEN 1 ELSE 0
+                    END
+                ) AS human_takeovers
+
+            FROM conversations
+        """).fetchone()
+
+        return {
+            "total_conversations": result["total_conversations"] or 0,
+            "resolved_conversations": result["resolved_conversations"] or 0,
+            "awaiting_action": result["awaiting_action"] or 0,
+            "human_takeovers": result["human_takeovers"] or 0
+        }
 
 
 def save_pending_reattempt(

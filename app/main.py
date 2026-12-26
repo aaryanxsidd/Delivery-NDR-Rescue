@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.conversations import router as conversations_router
+from app.api.operations import router as operations_router
 from app.database import init_db
 
 
@@ -37,4 +38,6 @@ def health_check():
     }
 
 
+# Register API routers
 app.include_router(conversations_router)
+app.include_router(operations_router)

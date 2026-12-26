@@ -153,8 +153,26 @@ def send_message(
 
     awb = conversation["awb"]
 
+    # Respect customer opt-out before processing any message.
     if database.is_opted_out(awb):
         return {"messages": []}
+
+    # Save incoming customer message.
+    database.save_message(
+        conversation_id=conversation_id,
+        sender="customer",
+        message_text=message
+    )
+
+    # Human takeover: do not invoke or restore the AI agent.
+    if conversation["human_takeover"]:
+        return {
+            "messages": [],
+            "human_takeover": True,
+            "message": (
+                "Your message has been received by our support team."
+            )
+        }
 
     service = active_services.get(conversation_id)
 
@@ -186,12 +204,6 @@ def send_message(
             )
 
     try:
-        database.save_message(
-            conversation_id=conversation_id,
-            sender="customer",
-            message_text=message
-        )
-
         decision = service.process_message(
             awb=awb,
             message=message
