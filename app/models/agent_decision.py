@@ -7,6 +7,7 @@ from typing import Optional
 class ActionType(str, Enum):
     REATTEMPT = "reattempt"
     ADDRESS_UPDATE = "address_update"
+    CHECK_SERVICEABILITY = "check_serviceability"
     PREPAID = "prepaid"
     RTO = "rto"
     OPT_OUT = "opt_out"

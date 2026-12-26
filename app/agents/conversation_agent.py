@@ -7,10 +7,8 @@ from app.models.agent_decision import AgentDecision, ActionType
 class ConversationAgent:
 
     def __init__(self):
-        # Current conversation stage
         self.state = "idle"
 
-        # Address information collected from customer
         self.address = {
             "line1": None,
             "landmark": None,
@@ -19,9 +17,7 @@ class ConversationAgent:
         }
 
     def extract_address_details(self, message: str):
-        """
-        Extract basic address components from a customer message.
-        """
+        """Extract basic address components from a customer message."""
 
         address_text = message.strip()
 
@@ -31,7 +27,10 @@ class ConversationAgent:
             address_text
         )
 
-        pincode = pincode_match.group(0) if pincode_match else None
+        pincode = (
+            pincode_match.group(0)
+            if pincode_match else None
+        )
 
         if pincode_match:
             address_text = address_text.replace(
@@ -54,7 +53,6 @@ class ConversationAgent:
                 landmark_match.group(0), ""
             )
 
-        # Clean remaining address text
         address_text = address_text.strip(" ,")
 
         return {
@@ -125,10 +123,10 @@ class ConversationAgent:
                 reason="Customer refused the order"
             )
 
-        # 3. Handle address collection
+        # 3. Collect corrected address
         if self.state == "collect_address":
 
-            # Check for incomplete five-digit pincode
+            # Reject incomplete five-digit pincodes
             incomplete_pin = re.search(
                 r"(?<!\d)\d{5}(?!\d)",
                 text
@@ -144,23 +142,22 @@ class ConversationAgent:
                     language=language
                 )
 
-            # Extract address components
             extracted = self.extract_address_details(message)
 
             for field, value in extracted.items():
                 if value:
                     self.address[field] = value
 
-            # Request confirmation when pincode is available
+            # Ask backend to check serviceability
             if self.address["pincode"]:
-                self.state = "confirm_address"
+
+                self.state = "check_serviceability"
 
                 return AgentDecision(
-                    action=ActionType.REDIRECT,
+                    action=ActionType.CHECK_SERVICEABILITY,
                     response=(
-                        f"I have your pincode as "
-                        f"{self.address['pincode']}. "
-                        "Please confirm that your address details are correct."
+                        "Thank you. Let me check whether delivery "
+                        "is available at your pincode."
                     ),
                     language=language,
                     line1=self.address["line1"],
@@ -178,7 +175,55 @@ class ConversationAgent:
                 language=language
             )
 
-        # 4. Confirm address before allowing an update
+        # 4. Handle serviceability result from backend
+        if self.state == "check_serviceability":
+
+            # Backend should explicitly notify the agent
+            if text == "serviceable":
+
+                self.state = "confirm_address"
+
+                return AgentDecision(
+                    action=ActionType.REDIRECT,
+                    response=(
+                        f"Your pincode {self.address['pincode']} "
+                        "is serviceable. Please confirm that "
+                        "your address details are correct."
+                    ),
+                    language=language,
+                    line1=self.address["line1"],
+                    landmark=self.address["landmark"],
+                    city=self.address["city"],
+                    pincode=self.address["pincode"]
+                )
+
+            if text == "unserviceable":
+
+                self.state = "idle"
+
+                return AgentDecision(
+                    action=ActionType.REDIRECT,
+                    response=(
+                        "Unfortunately, delivery is not available "
+                        "at this pincode. Our operations team "
+                        "will review your request."
+                    ),
+                    language=language,
+                    reason="Pincode is not serviceable"
+                )
+
+            # Unknown result: do not proceed with address update
+            return AgentDecision(
+                action=ActionType.REDIRECT,
+                response=(
+                    "We are currently unable to verify delivery "
+                    "availability. Our operations team will assist you."
+                ),
+                language=language,
+                reason="Pincode serviceability could not be verified"
+            )
+
+        # 5. Confirm address before allowing update
         if self.state == "confirm_address":
 
             positive_phrases = [
@@ -196,7 +241,7 @@ class ConversationAgent:
                 "सही है",
                 "ஆம்",
                 "சரியானது"
-     ]
+            ]
 
             negative_phrases = [
                 "no",
@@ -210,15 +255,14 @@ class ConversationAgent:
                 "இல்லை"
             ]
 
-            # Normalize punctuation and whitespace
             normalized_text = re.sub(
                 r"[.!?,]",
                 "",
                 text
             ).strip()
 
-            # Explicit positive confirmation
             if normalized_text in positive_phrases:
+
                 self.state = "idle"
 
                 return AgentDecision(
@@ -234,8 +278,8 @@ class ConversationAgent:
                     pincode=self.address["pincode"]
                 )
 
-            # Customer says the address is incorrect
             if normalized_text in negative_phrases:
+
                 self.state = "collect_address"
 
                 return AgentDecision(
@@ -246,7 +290,6 @@ class ConversationAgent:
                     language=language
                 )
 
-            # Ambiguous response: ask again
             return AgentDecision(
                 action=ActionType.REDIRECT,
                 response=(
@@ -256,7 +299,7 @@ class ConversationAgent:
                 language=language
             )
 
-        # 5. Detect address issue
+        # 6. Detect address issue
         address_phrases = [
             "wrong address",
             "my address is wrong",
@@ -269,9 +312,9 @@ class ConversationAgent:
         ]
 
         if any(phrase in text for phrase in address_phrases):
+
             self.state = "collect_address"
 
-            # Reset previous address information
             self.address = {
                 "line1": None,
                 "landmark": None,
@@ -288,7 +331,7 @@ class ConversationAgent:
                 language=language
             )
 
-        # 6. Detect delivery reattempt request
+        # 7. Detect delivery reattempt request
         reattempt_phrases = [
             "tomorrow",
             "deliver later",
@@ -302,6 +345,7 @@ class ConversationAgent:
         ]
 
         if any(phrase in text for phrase in reattempt_phrases):
+
             return AgentDecision(
                 action=ActionType.REATTEMPT,
                 response=(
@@ -310,7 +354,7 @@ class ConversationAgent:
                 language=language
             )
 
-        # 7. Detect prepaid request
+        # 8. Detect prepaid request
         prepaid_phrases = [
             "online payment",
             "pay online",
@@ -323,6 +367,7 @@ class ConversationAgent:
         ]
 
         if any(phrase in text for phrase in prepaid_phrases):
+
             return AgentDecision(
                 action=ActionType.PREPAID,
                 response=(
@@ -331,7 +376,7 @@ class ConversationAgent:
                 language=language
             )
 
-        # 8. Unknown message
+        # 9. Unknown message
         return AgentDecision(
             action=ActionType.REDIRECT,
             response=(

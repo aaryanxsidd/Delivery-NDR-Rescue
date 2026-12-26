@@ -383,3 +383,53 @@ def test_pincode_serviceability_calls_correct_endpoint(monkeypatch):
     assert requested_urls == [
         f"{client.base_url}/v1/pincodes/411021"
     ]
+
+
+def test_pincode_serviceability_returns_true_for_serviceable_pincode(monkeypatch):
+    from app.services import tms_client
+
+    monkeypatch.setattr(
+        tms_client.settings,
+        "TMS_API_KEY",
+        "test-key"
+    )
+
+    def mock_get(url, headers, timeout):
+        return httpx.Response(
+            200,
+            json={"serviceable": True},
+            request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(tms_client.httpx, "get", mock_get)
+
+    client = TMSClient()
+
+    result = client.check_pincode_serviceability("411021")
+
+    assert result["serviceable"] is True
+
+
+def test_pincode_serviceability_returns_false_for_unserviceable_pincode(monkeypatch):
+    from app.services import tms_client
+
+    monkeypatch.setattr(
+        tms_client.settings,
+        "TMS_API_KEY",
+        "test-key"
+    )
+
+    def mock_get(url, headers, timeout):
+        return httpx.Response(
+            200,
+            json={"serviceable": False},
+            request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(tms_client.httpx, "get", mock_get)
+
+    client = TMSClient()
+
+    result = client.check_pincode_serviceability("999999")
+
+    assert result["serviceable"] is False
