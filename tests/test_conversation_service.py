@@ -215,3 +215,86 @@ def test_service_handles_opt_out_failure():
     assert decision.action == ActionType.OPT_OUT
     assert "couldn't complete" in decision.response.lower()
     mock_tms.opt_out_customer.assert_called_once()
+
+
+def test_failed_address_update_can_be_retried():
+    service, mock_tms = create_service()
+
+    mock_tms.check_pincode_serviceability.return_value = {
+        "serviceable": True
+    }
+
+    mock_tms.update_address.side_effect = [
+        Exception("TMS unavailable"),
+        {"status": "success"}
+    ]
+
+    service.process_message("TEST123", "My address is wrong")
+
+    service.process_message(
+        "TEST123",
+        "Flat 302, Shanti Apartments, near SBI ATM, 411021"
+    )
+
+    first_decision = service.process_message(
+        "TEST123", "Yes, correct"
+    )
+
+    assert "couldn't update" in first_decision.response.lower()
+
+    # Retry the same confirmation.
+    second_decision = service.process_message(
+        "TEST123", "Yes, correct"
+    )
+
+    assert mock_tms.update_address.call_count == 2
+    assert second_decision.action == ActionType.ADDRESS_UPDATE
+
+    first_key = mock_tms.update_address.call_args_list[0].kwargs[
+        "idempotency_key"
+    ]
+    second_key = mock_tms.update_address.call_args_list[1].kwargs[
+        "idempotency_key"
+    ]
+
+    # Same address retry must reuse the same idempotency key.
+    assert first_key == second_key
+
+
+def test_different_addresses_get_different_idempotency_keys():
+    service, mock_tms = create_service()
+
+    mock_tms.check_pincode_serviceability.return_value = {
+        "serviceable": True
+    }
+
+    # First address
+    service.process_message("TEST123", "My address is wrong")
+
+    service.process_message(
+        "TEST123",
+        "Flat 302, Shanti Apartments, near SBI ATM, 411021"
+    )
+
+    service.process_message("TEST123", "Yes, correct")
+
+    # Second address
+    service.process_message("TEST123", "My address is wrong")
+
+    service.process_message(
+        "TEST123",
+        "Flat 404, Green Apartments, near City Mall, 751001"
+    )
+
+    service.process_message("TEST123", "Yes, correct")
+
+    assert mock_tms.update_address.call_count == 2
+
+    first_key = mock_tms.update_address.call_args_list[0].kwargs[
+        "idempotency_key"
+    ]
+    second_key = mock_tms.update_address.call_args_list[1].kwargs[
+        "idempotency_key"
+    ]
+
+    assert first_key != second_key

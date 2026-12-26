@@ -1,13 +1,10 @@
 
-import uuid
-import logging
+import hashlib
+import json
 
 from app.agents.conversation_agent import ConversationAgent
 from app.services.tms_client import TMSClient
 from app.models.agent_decision import ActionType
-
-
-logger = logging.getLogger(__name__)
 
 
 class ConversationService:
@@ -16,28 +13,33 @@ class ConversationService:
         self.agent = ConversationAgent()
         self.tms_client = tms_client
 
-    def _execute_tms_operation(self, operation, failure_message):
+    @staticmethod
+    def _address_idempotency_key(awb, decision):
         """
-        Execute a TMS operation and report whether it succeeded.
+        Generate the same key when retrying the same address,
+        but a different key when the address changes.
         """
+        address = {
+            "line1": decision.line1,
+            "landmark": decision.landmark,
+            "city": decision.city,
+            "pincode": decision.pincode
+        }
 
-        try:
-            result = operation()
+        address_json = json.dumps(
+            address,
+            sort_keys=True,
+            separators=(",", ":")
+        )
 
-            if result is None:
-                raise RuntimeError("TMS returned an empty response")
+        digest = hashlib.sha256(
+            address_json.encode("utf-8")
+        ).hexdigest()[:16]
 
-            return True, result
-
-        except Exception:
-            logger.exception("TMS operation failed")
-            return False, None
+        return f"address-{awb}-{digest}"
 
     def process_message(self, awb: str, message: str):
-        """
-        Process a customer message and coordinate
-        any required TMS operation.
-        """
+        """Process a customer message and coordinate TMS operations."""
 
         decision = self.agent.process_message(message)
 
@@ -49,124 +51,120 @@ class ConversationService:
                     decision.pincode
                 )
 
-                if "serviceable" not in result:
-                    raise ValueError("Missing serviceability result")
+                is_serviceable = result.get("serviceable", False)
 
-                if result["serviceable"] is True:
+                if is_serviceable:
                     decision = self.agent.process_message("serviceable")
-
-                elif result["serviceable"] is False:
+                else:
                     decision = self.agent.process_message("unserviceable")
 
-                else:
-                    raise ValueError("Invalid serviceability result")
-
             except Exception:
-                logger.exception("Pincode serviceability check failed")
-
-                decision.response = (
-                    "Sorry, I'm unable to verify this pincode right now. "
-                    "Please try again shortly or contact our support team."
-                )
-                return decision
+                return decision.model_copy(update={
+                    "response": (
+                        "We are currently unable to verify delivery "
+                        "availability. Our operations team will assist you."
+                    )
+                })
 
         # 2. Update address after customer confirmation
         if decision.action == ActionType.ADDRESS_UPDATE:
 
-            success, _ = self._execute_tms_operation(
-                lambda: self.tms_client.update_address(
+            try:
+                self.tms_client.update_address(
                     awb=awb,
                     line1=decision.line1,
                     landmark=decision.landmark,
                     city=decision.city,
                     pincode=decision.pincode,
-                    idempotency_key=f"address-{awb}-{uuid.uuid4()}"
-                ),
-                "address update"
-            )
-
-            if not success:
-                decision.response = (
-                    "Sorry, we couldn't update your delivery address "
-                    "right now. Please try again or contact our support team."
+                    idempotency_key=self._address_idempotency_key(
+                        awb,
+                        decision
+                    )
                 )
+
+            except Exception:
+                # Keep the confirmed address so the customer can retry.
+                self.agent.state = "confirm_address"
+
+                return decision.model_copy(update={
+                    "response": (
+                        "We couldn't update your address right now. "
+                        "Your details are saved. Please try confirming "
+                        "again shortly, or our operations team can assist."
+                    )
+                })
 
         # 3. Schedule a delivery reattempt
         elif decision.action == ActionType.REATTEMPT:
 
-            if not decision.date or not decision.slot:
-                decision.response = (
-                    "Please confirm your preferred delivery date and time slot."
-                )
-                return decision
+            if decision.date and decision.slot:
+                try:
+                    self.tms_client.reattempt_shipment(
+                        awb=awb,
+                        date=decision.date,
+                        slot=decision.slot,
+                        note="Customer requested delivery reattempt",
+                        idempotency_key=f"reattempt-{awb}-{decision.date}-{decision.slot}"
+                    )
 
-            success, _ = self._execute_tms_operation(
-                lambda: self.tms_client.reattempt_shipment(
-                    awb=awb,
-                    date=decision.date,
-                    slot=decision.slot,
-                    note="Customer requested delivery reattempt",
-                    idempotency_key=f"reattempt-{awb}-{uuid.uuid4()}"
-                ),
-                "delivery reattempt"
-            )
-
-            if not success:
-                decision.response = (
-                    "Sorry, we couldn't schedule your delivery reattempt "
-                    "right now. Please try again or contact our support team."
-                )
+                except Exception:
+                    return decision.model_copy(update={
+                        "response": (
+                            "We couldn't schedule your delivery right now. "
+                            "Please try again shortly."
+                        )
+                    })
 
         # 4. Convert COD to prepaid
         elif decision.action == ActionType.PREPAID:
 
-            success, _ = self._execute_tms_operation(
-                lambda: self.tms_client.convert_to_prepaid(
+            try:
+                self.tms_client.convert_to_prepaid(
                     awb=awb,
-                    idempotency_key=f"prepaid-{awb}-{uuid.uuid4()}"
-                ),
-                "prepaid conversion"
-            )
-
-            if not success:
-                decision.response = (
-                    "Sorry, we couldn't process the payment-mode change "
-                    "right now. Please try again later."
+                    idempotency_key=f"prepaid-{awb}"
                 )
+
+            except Exception:
+                return decision.model_copy(update={
+                    "response": (
+                        "We couldn't process your prepaid request right now. "
+                        "Please try again shortly."
+                    )
+                })
 
         # 5. Mark shipment as RTO
         elif decision.action == ActionType.RTO:
 
-            success, _ = self._execute_tms_operation(
-                lambda: self.tms_client.mark_rto(
+            try:
+                self.tms_client.mark_rto(
                     awb=awb,
                     reason="Customer refused delivery",
-                    idempotency_key=f"rto-{awb}-{uuid.uuid4()}"
-                ),
-                "RTO request"
-            )
-
-            if not success:
-                decision.response = (
-                    "We've recorded your request. Our support team "
-                    "will assist you with the next steps."
+                    idempotency_key=f"rto-{awb}"
                 )
+
+            except Exception:
+                return decision.model_copy(update={
+                    "response": (
+                        "We couldn't complete your request right now. "
+                        "Our operations team will assist you."
+                    )
+                })
 
         # 6. Opt customer out
         elif decision.action == ActionType.OPT_OUT:
 
-            success, _ = self._execute_tms_operation(
-                lambda: self.tms_client.opt_out_customer(
+            try:
+                self.tms_client.opt_out_customer(
                     awb=awb,
-                    idempotency_key=f"optout-{awb}-{uuid.uuid4()}"
-                ),
-                "customer opt-out"
-            )
-
-            if not success:
-                decision.response = (
-                    "Sorry, we couldn't complete your request right now. "
-                    "Please contact our support team to confirm your opt-out."
+                    idempotency_key=f"optout-{awb}"
                 )
+
+            except Exception:
+                return decision.model_copy(update={
+                    "response": (
+                        "We couldn't complete the opt-out request right now. "
+                        "Please try again or contact our support team."
+                    )
+                })
 
         return decision
