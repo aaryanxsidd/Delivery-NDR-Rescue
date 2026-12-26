@@ -4,21 +4,31 @@ import json
 
 from app.agents.conversation_agent import ConversationAgent
 from app.services.tms_client import TMSClient
-from app.models.agent_decision import ActionType
+from app.models.agent_decision import AgentDecision, ActionType
+from app import database
 
 
 class ConversationService:
 
-    def __init__(self, tms_client: TMSClient):
+    def __init__(
+        self,
+        tms_client: TMSClient,
+        conversation_id: str | None = None
+    ):
         self.agent = ConversationAgent()
         self.tms_client = tms_client
+        self.conversation_id = conversation_id
+
+        self.pending_reattempt = None
+
+        # Restore a pending request when a conversation is resumed.
+        if self.conversation_id:
+            self._restore_pending_reattempt()
 
     @staticmethod
     def _address_idempotency_key(awb, decision):
-        """
-        Generate the same key when retrying the same address,
-        but a different key when the address changes.
-        """
+        """Generate a stable key for the same address update."""
+
         address = {
             "line1": decision.line1,
             "landmark": decision.landmark,
@@ -38,12 +48,237 @@ class ConversationService:
 
         return f"address-{awb}-{digest}"
 
+    def _save_pending_reattempt(self):
+        """Persist pending confirmation in SQLite."""
+
+        if not self.conversation_id or not self.pending_reattempt:
+            return
+
+        database.save_pending_reattempt(
+            conversation_id=self.conversation_id,
+            awb=self.pending_reattempt["awb"],
+            reattempt_date=self.pending_reattempt["date"],
+            reattempt_slot=self.pending_reattempt["slot"]
+        )
+
+    def _clear_pending_reattempt(self):
+        """Clear pending confirmation from memory and SQLite."""
+
+        self.pending_reattempt = None
+
+        if self.conversation_id:
+            database.clear_pending_reattempt(self.conversation_id)
+
+    def _restore_pending_reattempt(self):
+        """Restore pending confirmation from SQLite."""
+
+        pending = database.get_pending_reattempt(
+            self.conversation_id
+        )
+
+        if not pending:
+            return
+
+        self.pending_reattempt = {
+            "awb": pending["awb"],
+            "date": pending["reattempt_date"],
+            "slot": pending["reattempt_slot"]
+        }
+
+    @staticmethod
+    def _is_positive_confirmation(message):
+        positive_phrases = {
+            "yes",
+            "yes please",
+            "yes confirm",
+            "confirm",
+            "confirmed",
+            "correct",
+            "okay",
+            "ok",
+            "sure",
+            "haan",
+            "haan ji",
+            "हाँ",
+            "हाँ सही है",
+            "ஆம்",
+            "சரியானது"
+        }
+
+        normalized = message.lower().strip().strip(".,!? ")
+
+        return normalized in positive_phrases
+
+    @staticmethod
+    def _is_negative_confirmation(message):
+        negative_phrases = {
+            "no",
+            "no thanks",
+            "cancel",
+            "don't confirm",
+            "do not confirm",
+            "not now",
+            "nahi",
+            "नहीं",
+            "रद्द करें",
+            "வேண்டாம்",
+            "இல்லை"
+        }
+
+        normalized = message.lower().strip().strip(".,!? ")
+
+        return normalized in negative_phrases
+
+    def _reset_reattempt_agent(self):
+        self.agent.state = "idle"
+        self.agent.reattempt_date = None
+        self.agent.reattempt_slot = None
+
+    def _schedule_pending_reattempt(self, awb):
+        """Schedule only after explicit customer confirmation."""
+
+        pending = self.pending_reattempt
+
+        if not pending:
+            return None
+
+        # Prevent a pending request from being applied to another AWB.
+        if pending["awb"] != awb:
+            return AgentDecision(
+                action=ActionType.REDIRECT,
+                response=(
+                    "This confirmation belongs to a different shipment. "
+                    "Please contact our operations team for assistance."
+                ),
+                language="en"
+            )
+
+        try:
+            self.tms_client.reattempt_shipment(
+                awb=awb,
+                date=pending["date"],
+                slot=pending["slot"],
+                note="Customer confirmed delivery reattempt",
+                idempotency_key=(
+                    f"reattempt-{awb}-"
+                    f"{pending['date']}-{pending['slot']}"
+                )
+            )
+
+        except Exception:
+            return AgentDecision(
+                action=ActionType.REATTEMPT,
+                response=(
+                    "We couldn't schedule your delivery right now. "
+                    "Your requested date and slot are saved. "
+                    "Please reply YES to retry or contact our "
+                    "operations team for assistance."
+                ),
+                language="en",
+                date=pending["date"],
+                slot=pending["slot"]
+            )
+
+        decision = AgentDecision(
+            action=ActionType.REATTEMPT,
+            response=(
+                f"Your delivery reattempt has been scheduled for "
+                f"{pending['date']} during the {pending['slot']} slot."
+            ),
+            language="en",
+            date=pending["date"],
+            slot=pending["slot"]
+        )
+
+        self._clear_pending_reattempt()
+        self._reset_reattempt_agent()
+
+        return decision
+
     def process_message(self, awb: str, message: str):
         """Process a customer message and coordinate TMS operations."""
 
-        decision = self.agent.process_message(message)
+        # 1. Handle an existing pending reattempt confirmation.
+        if self.pending_reattempt is not None:
 
-        # 1. Check pincode serviceability
+            # Process the message first to identify safety-critical
+            # requests such as STOP and customer refusal.
+            if (
+                not self._is_positive_confirmation(message)
+                and not self._is_negative_confirmation(message)
+            ):
+                intent = self.agent.process_message(message)
+
+                if intent.action == ActionType.OPT_OUT:
+                    self._clear_pending_reattempt()
+                    return intent
+
+                if intent.action == ActionType.RTO:
+                    self._clear_pending_reattempt()
+
+                    # Continue below to process the RTO request.
+                    decision = intent
+
+                elif intent.action == ActionType.PREPAID:
+                    self._clear_pending_reattempt()
+
+                    # Continue below to process the prepaid request.
+                    decision = intent
+
+                elif (
+                    intent.action == ActionType.REATTEMPT
+                    and intent.date
+                    and intent.slot
+                ):
+                    self.pending_reattempt = {
+                        "awb": awb,
+                        "date": intent.date,
+                        "slot": intent.slot
+                    }
+
+                    self._save_pending_reattempt()
+
+                    return intent.model_copy(update={
+                        "response": (
+                            f"Please confirm delivery on {intent.date} "
+                            f"during the {intent.slot} slot. "
+                            "Reply YES to confirm or NO to cancel."
+                        )
+                    })
+
+                else:
+                    return intent.model_copy(update={
+                        "response": (
+                            "Please confirm the proposed delivery date "
+                            "and slot by replying YES, or reply NO to cancel."
+                        )
+                    })
+
+            else:
+                decision = None
+
+            if decision is None:
+
+                if self._is_positive_confirmation(message):
+                    return self._schedule_pending_reattempt(awb)
+
+                if self._is_negative_confirmation(message):
+                    self._clear_pending_reattempt()
+                    self._reset_reattempt_agent()
+
+                    return AgentDecision(
+                        action=ActionType.CLOSE_POLITELY,
+                        response=(
+                            "No problem. Your delivery reattempt "
+                            "request has been cancelled."
+                        ),
+                        language="en"
+                    )
+
+        else:
+            decision = self.agent.process_message(message)
+
+        # 2. Check pincode serviceability.
         if decision.action == ActionType.CHECK_SERVICEABILITY:
 
             try:
@@ -66,7 +301,7 @@ class ConversationService:
                     )
                 })
 
-        # 2. Update address after customer confirmation
+        # 3. Update address after customer confirmation.
         if decision.action == ActionType.ADDRESS_UPDATE:
 
             try:
@@ -83,7 +318,6 @@ class ConversationService:
                 )
 
             except Exception:
-                # Keep the confirmed address so the customer can retry.
                 self.agent.state = "confirm_address"
 
                 return decision.model_copy(update={
@@ -94,28 +328,29 @@ class ConversationService:
                     )
                 })
 
-        # 3. Schedule a delivery reattempt
+        # 4. Collect reattempt details and request confirmation.
         elif decision.action == ActionType.REATTEMPT:
 
             if decision.date and decision.slot:
-                try:
-                    self.tms_client.reattempt_shipment(
-                        awb=awb,
-                        date=decision.date,
-                        slot=decision.slot,
-                        note="Customer requested delivery reattempt",
-                        idempotency_key=f"reattempt-{awb}-{decision.date}-{decision.slot}"
+
+                self.pending_reattempt = {
+                    "awb": awb,
+                    "date": decision.date,
+                    "slot": decision.slot
+                }
+
+                self._save_pending_reattempt()
+
+                # Do not call the TMS before confirmation.
+                return decision.model_copy(update={
+                    "response": (
+                        f"Please confirm delivery on {decision.date} "
+                        f"during the {decision.slot} slot. "
+                        "Reply YES to confirm or NO to cancel."
                     )
+                })
 
-                except Exception:
-                    return decision.model_copy(update={
-                        "response": (
-                            "We couldn't schedule your delivery right now. "
-                            "Please try again shortly."
-                        )
-                    })
-
-        # 4. Convert COD to prepaid
+        # 5. Convert COD to prepaid.
         elif decision.action == ActionType.PREPAID:
 
             try:
@@ -132,7 +367,7 @@ class ConversationService:
                     )
                 })
 
-        # 5. Mark shipment as RTO
+        # 6. Mark shipment as RTO.
         elif decision.action == ActionType.RTO:
 
             try:
@@ -150,7 +385,7 @@ class ConversationService:
                     )
                 })
 
-        # 6. Opt customer out
+        # 7. Opt customer out.
         elif decision.action == ActionType.OPT_OUT:
 
             try:

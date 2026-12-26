@@ -1,20 +1,47 @@
 
-from unittest.mock import Mock
+from datetime import date
+from unittest.mock import Mock, patch
 
+from app import database
 from app.services.conversation_service import ConversationService
-from app.models.agent_decision import ActionType
+from app.models.agent_decision import ActionType, AgentDecision
 
 
-def create_service():
+def create_service(conversation_id=None):
     """Create a service with a mocked TMS client."""
     mock_tms = Mock()
-    service = ConversationService(mock_tms)
+
+    service = ConversationService(
+        mock_tms,
+        conversation_id=conversation_id
+    )
+
     return service, mock_tms
 
+
+def setup_test_conversation(tmp_path, monkeypatch, conversation_id, awb):
+    """Create an isolated database and test conversation."""
+
+    monkeypatch.setattr(
+        database,
+        "DATABASE_PATH",
+        tmp_path / "test.db"
+    )
+
+    database.init_db()
+
+    database.create_conversation(
+        conversation_id=conversation_id,
+        awb=awb
+    )
 
 
 def test_service_returns_agent_decision():
     service, mock_tms = create_service()
+
+    # Monday, 28 December 2026.
+    # Tomorrow is Tuesday, a valid delivery day.
+    service.agent.today = lambda: date(2026, 12, 28)
 
     decision = service.process_message(
         awb="TEST123",
@@ -22,8 +49,10 @@ def test_service_returns_agent_decision():
     )
 
     assert decision.action == ActionType.REATTEMPT
-    mock_tms.reattempt_shipment.assert_not_called()
+    assert decision.date == "2026-12-29"
+    assert decision.slot is None
 
+    mock_tms.reattempt_shipment.assert_not_called()
 
 
 def test_service_checks_pincode_serviceability():
@@ -34,6 +63,7 @@ def test_service_checks_pincode_serviceability():
     }
 
     service.process_message("TEST123", "My address is wrong")
+
     decision = service.process_message(
         "TEST123",
         "Flat 302, Shanti Apartments, near SBI ATM, 411021"
@@ -51,6 +81,7 @@ def test_service_does_not_update_unserviceable_address():
     }
 
     service.process_message("TEST123", "My address is wrong")
+
     service.process_message(
         "TEST123",
         "Flat 302, Shanti Apartments, near SBI ATM, 411021"
@@ -67,6 +98,7 @@ def test_service_updates_address_after_confirmation():
     }
 
     service.process_message("TEST123", "My address is wrong")
+
     service.process_message(
         "TEST123",
         "Flat 302, Shanti Apartments, near SBI ATM, 411021"
@@ -158,15 +190,11 @@ def test_service_handles_reattempt_failure():
         "TMS unavailable"
     )
 
-    # Simulate a complete reattempt decision from the agent.
-    from unittest.mock import patch
-    from app.models.agent_decision import AgentDecision
-
     decision_from_agent = AgentDecision(
         action=ActionType.REATTEMPT,
-        response="Your delivery has been scheduled.",
+        response="Please confirm your delivery.",
         language="English",
-        date="2026-12-27",
+        date="2026-12-29",
         slot="morning"
     )
 
@@ -175,9 +203,20 @@ def test_service_handles_reattempt_failure():
         "process_message",
         return_value=decision_from_agent
     ):
+
         decision = service.process_message(
             "TEST123",
             "Please schedule my delivery"
+        )
+
+        assert decision.action == ActionType.REATTEMPT
+        assert "confirm" in decision.response.lower()
+
+        mock_tms.reattempt_shipment.assert_not_called()
+
+        decision = service.process_message(
+            "TEST123",
+            "YES"
         )
 
     assert "couldn't schedule" in decision.response.lower()
@@ -242,7 +281,6 @@ def test_failed_address_update_can_be_retried():
 
     assert "couldn't update" in first_decision.response.lower()
 
-    # Retry the same confirmation.
     second_decision = service.process_message(
         "TEST123", "Yes, correct"
     )
@@ -253,11 +291,11 @@ def test_failed_address_update_can_be_retried():
     first_key = mock_tms.update_address.call_args_list[0].kwargs[
         "idempotency_key"
     ]
+
     second_key = mock_tms.update_address.call_args_list[1].kwargs[
         "idempotency_key"
     ]
 
-    # Same address retry must reuse the same idempotency key.
     assert first_key == second_key
 
 
@@ -268,7 +306,6 @@ def test_different_addresses_get_different_idempotency_keys():
         "serviceable": True
     }
 
-    # First address
     service.process_message("TEST123", "My address is wrong")
 
     service.process_message(
@@ -278,7 +315,6 @@ def test_different_addresses_get_different_idempotency_keys():
 
     service.process_message("TEST123", "Yes, correct")
 
-    # Second address
     service.process_message("TEST123", "My address is wrong")
 
     service.process_message(
@@ -293,8 +329,211 @@ def test_different_addresses_get_different_idempotency_keys():
     first_key = mock_tms.update_address.call_args_list[0].kwargs[
         "idempotency_key"
     ]
+
     second_key = mock_tms.update_address.call_args_list[1].kwargs[
         "idempotency_key"
     ]
 
     assert first_key != second_key
+
+
+# --------------------------------------------------
+# NEW TESTS: PERSISTENT REATTEMPT RECOVERY
+# --------------------------------------------------
+
+
+def test_pending_reattempt_survives_service_restart(
+    tmp_path,
+    monkeypatch
+):
+    conversation_id = "restart-test-001"
+    awb = "AWB123456"
+
+    setup_test_conversation(
+        tmp_path,
+        monkeypatch,
+        conversation_id,
+        awb
+    )
+
+    # First service instance.
+    service1, mock_tms1 = create_service(conversation_id)
+
+    decision_from_agent = AgentDecision(
+        action=ActionType.REATTEMPT,
+        response="Please confirm your delivery.",
+        language="English",
+        date="2026-12-29",
+        slot="morning"
+    )
+
+    with patch.object(
+        service1.agent,
+        "process_message",
+        return_value=decision_from_agent
+    ):
+        decision = service1.process_message(
+            awb,
+            "Schedule delivery"
+        )
+
+    assert "confirm" in decision.response.lower()
+
+    # TMS must not be called before confirmation.
+    mock_tms1.reattempt_shipment.assert_not_called()
+
+    # Simulate restart by creating a completely new service.
+    service2, mock_tms2 = create_service(conversation_id)
+
+    assert service2.pending_reattempt is not None
+    assert service2.pending_reattempt["awb"] == awb
+    assert service2.pending_reattempt["date"] == "2026-12-29"
+    assert service2.pending_reattempt["slot"] == "morning"
+
+    # Customer confirms after restart.
+    decision = service2.process_message(awb, "YES")
+
+    assert decision.action == ActionType.REATTEMPT
+
+    mock_tms2.reattempt_shipment.assert_called_once_with(
+        awb=awb,
+        date="2026-12-29",
+        slot="morning",
+        note="Customer confirmed delivery reattempt",
+        idempotency_key="reattempt-AWB123456-2026-12-29-morning"
+    )
+
+    # Pending request must be removed after successful scheduling.
+    assert database.get_pending_reattempt(conversation_id) is None
+
+
+def test_pending_reattempt_rejects_different_awb(
+    tmp_path,
+    monkeypatch
+):
+    conversation_id = "restart-test-002"
+    awb = "AWB123456"
+
+    setup_test_conversation(
+        tmp_path,
+        monkeypatch,
+        conversation_id,
+        awb
+    )
+
+    service1, mock_tms1 = create_service(conversation_id)
+
+    decision_from_agent = AgentDecision(
+        action=ActionType.REATTEMPT,
+        response="Please confirm your delivery.",
+        language="English",
+        date="2026-12-29",
+        slot="evening"
+    )
+
+    with patch.object(
+        service1.agent,
+        "process_message",
+        return_value=decision_from_agent
+    ):
+        service1.process_message(
+            awb,
+            "Schedule delivery"
+        )
+
+    # Restore the pending request in a new service.
+    service2, mock_tms2 = create_service(conversation_id)
+
+    # Try confirming it against a different shipment.
+    decision = service2.process_message(
+        "DIFFERENT-AWB",
+        "YES"
+    )
+
+    assert decision.action == ActionType.REDIRECT
+    mock_tms2.reattempt_shipment.assert_not_called()
+
+    # The original pending request should remain intact.
+    pending = database.get_pending_reattempt(conversation_id)
+
+    assert pending is not None
+    assert pending["awb"] == awb
+
+
+def test_failed_reattempt_survives_restart_and_can_be_retried(
+    tmp_path,
+    monkeypatch
+):
+    conversation_id = "restart-test-003"
+    awb = "AWB789456"
+
+    setup_test_conversation(
+        tmp_path,
+        monkeypatch,
+        conversation_id,
+        awb
+    )
+
+    service1, mock_tms1 = create_service(conversation_id)
+
+    decision_from_agent = AgentDecision(
+        action=ActionType.REATTEMPT,
+        response="Please confirm your delivery.",
+        language="English",
+        date="2026-12-29",
+        slot="afternoon"
+    )
+
+    with patch.object(
+        service1.agent,
+        "process_message",
+        return_value=decision_from_agent
+    ):
+        service1.process_message(
+            awb,
+            "Schedule delivery"
+        )
+
+    # Simulate restart.
+    service2, mock_tms2 = create_service(conversation_id)
+
+    # First TMS attempt fails.
+    mock_tms2.reattempt_shipment.side_effect = Exception(
+        "TMS unavailable"
+    )
+
+    failed_decision = service2.process_message(
+        awb,
+        "YES"
+    )
+
+    assert "couldn't schedule" in failed_decision.response.lower()
+
+    # Failed operation must not delete the pending request.
+    pending = database.get_pending_reattempt(conversation_id)
+
+    assert pending is not None
+    assert pending["awb"] == awb
+    assert pending["reattempt_date"] == "2026-12-29"
+    assert pending["reattempt_slot"] == "afternoon"
+
+    # Simulate another restart.
+    service3, mock_tms3 = create_service(conversation_id)
+
+    # Second TMS attempt succeeds.
+    mock_tms3.reattempt_shipment.return_value = {
+        "status": "success"
+    }
+
+    successful_decision = service3.process_message(
+        awb,
+        "YES"
+    )
+
+    assert successful_decision.action == ActionType.REATTEMPT
+    assert "scheduled" in successful_decision.response.lower()
+
+    mock_tms3.reattempt_shipment.assert_called_once()
+
+    # Successful operation clears the persisted request.
+    assert database.get_pending_reattempt(conversation_id) is None

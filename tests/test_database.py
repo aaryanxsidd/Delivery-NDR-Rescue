@@ -1,5 +1,5 @@
 
-import sqlite3
+import uuid
 
 from app import database
 
@@ -24,6 +24,7 @@ def test_database_initializes_tables(tmp_path, monkeypatch):
     assert "conversations" in table_names
     assert "messages" in table_names
     assert "opt_outs" in table_names
+    assert "pending_reattempts" in table_names
 
 
 def test_create_and_retrieve_conversation(tmp_path, monkeypatch):
@@ -101,3 +102,93 @@ def test_unknown_conversation_returns_none(tmp_path, monkeypatch):
     database.init_db()
 
     assert database.get_conversation("UNKNOWN") is None
+
+
+def test_save_and_retrieve_pending_reattempt(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        database,
+        "DATABASE_PATH",
+        tmp_path / "test.db"
+    )
+
+    database.init_db()
+
+    conversation_id = f"test-pending-{uuid.uuid4()}"
+    awb = "AWB123456"
+
+    database.create_conversation(conversation_id, awb)
+
+    database.save_pending_reattempt(
+        conversation_id=conversation_id,
+        awb=awb,
+        reattempt_date="2026-12-28",
+        reattempt_slot="morning"
+    )
+
+    result = database.get_pending_reattempt(conversation_id)
+
+    assert result is not None
+    assert result["awb"] == awb
+    assert result["reattempt_date"] == "2026-12-28"
+    assert result["reattempt_slot"] == "morning"
+
+
+def test_pending_reattempt_can_be_updated(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        database,
+        "DATABASE_PATH",
+        tmp_path / "test.db"
+    )
+
+    database.init_db()
+
+    conversation_id = f"test-pending-{uuid.uuid4()}"
+    awb = "AWB789456"
+
+    database.create_conversation(conversation_id, awb)
+
+    database.save_pending_reattempt(
+        conversation_id,
+        awb,
+        "2026-12-28",
+        "morning"
+    )
+
+    database.save_pending_reattempt(
+        conversation_id,
+        awb,
+        "2026-12-29",
+        "evening"
+    )
+
+    result = database.get_pending_reattempt(conversation_id)
+
+    assert result is not None
+    assert result["reattempt_date"] == "2026-12-29"
+    assert result["reattempt_slot"] == "evening"
+
+
+def test_pending_reattempt_can_be_cleared(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        database,
+        "DATABASE_PATH",
+        tmp_path / "test.db"
+    )
+
+    database.init_db()
+
+    conversation_id = f"test-pending-{uuid.uuid4()}"
+    awb = "AWB456789"
+
+    database.create_conversation(conversation_id, awb)
+
+    database.save_pending_reattempt(
+        conversation_id,
+        awb,
+        "2026-12-28",
+        "afternoon"
+    )
+
+    database.clear_pending_reattempt(conversation_id)
+
+    assert database.get_pending_reattempt(conversation_id) is None

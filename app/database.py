@@ -1,5 +1,7 @@
 
 import sqlite3
+import json
+
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -25,7 +27,7 @@ def get_connection():
 
 
 def init_db():
-    """Create database tables if they do not already exist."""
+    """Create database tables and migrate existing databases."""
 
     with get_connection() as connection:
 
@@ -33,7 +35,9 @@ def init_db():
             CREATE TABLE IF NOT EXISTS conversations (
                 conversation_id TEXT PRIMARY KEY,
                 awb TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                agent_state TEXT NOT NULL DEFAULT 'idle',
+                agent_address TEXT
             )
         """)
 
@@ -56,6 +60,40 @@ def init_db():
             )
         """)
 
+        # Store pending delivery reattempt confirmations.
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS pending_reattempts (
+                conversation_id TEXT PRIMARY KEY,
+                awb TEXT NOT NULL,
+                reattempt_date TEXT NOT NULL,
+                reattempt_slot TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (conversation_id)
+                    REFERENCES conversations(conversation_id)
+                    ON DELETE CASCADE
+            )
+        """)
+
+        # Migrate existing databases by adding missing columns.
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(conversations)"
+            ).fetchall()
+        }
+
+        if "agent_state" not in columns:
+            connection.execute("""
+                ALTER TABLE conversations
+                ADD COLUMN agent_state TEXT NOT NULL DEFAULT 'idle'
+            """)
+
+        if "agent_address" not in columns:
+            connection.execute("""
+                ALTER TABLE conversations
+                ADD COLUMN agent_address TEXT
+            """)
+
 
 def create_conversation(conversation_id: str, awb: str):
     """Save a new conversation."""
@@ -66,14 +104,23 @@ def create_conversation(conversation_id: str, awb: str):
             INSERT INTO conversations (
                 conversation_id,
                 awb,
-                created_at
+                created_at,
+                agent_state,
+                agent_address
             )
-            VALUES (?, ?, ?)
+            VALUES (?, ?, ?, ?, ?)
             """,
             (
                 conversation_id,
                 awb,
-                datetime.now(timezone.utc).isoformat()
+                datetime.now(timezone.utc).isoformat(),
+                "idle",
+                json.dumps({
+                    "line1": None,
+                    "landmark": None,
+                    "city": None,
+                    "pincode": None
+                })
             )
         )
 
@@ -90,7 +137,115 @@ def get_conversation(conversation_id: str):
             (conversation_id,)
         ).fetchone()
 
+        if not result:
+            return None
+
+        conversation = dict(result)
+
+        if conversation.get("agent_address"):
+            conversation["agent_address"] = json.loads(
+                conversation["agent_address"]
+            )
+        else:
+            conversation["agent_address"] = {
+                "line1": None,
+                "landmark": None,
+                "city": None,
+                "pincode": None
+            }
+
+        return conversation
+
+
+def update_agent_state(
+    conversation_id: str,
+    agent_state: str,
+    agent_address: dict
+):
+    """Persist the agent's current state and collected address."""
+
+    with get_connection() as connection:
+        connection.execute(
+            """
+            UPDATE conversations
+            SET agent_state = ?,
+                agent_address = ?
+            WHERE conversation_id = ?
+            """,
+            (
+                agent_state,
+                json.dumps(agent_address),
+                conversation_id
+            )
+        )
+
+
+def save_pending_reattempt(
+    conversation_id: str,
+    awb: str,
+    reattempt_date: str,
+    reattempt_slot: str
+):
+    """Save or replace a pending reattempt confirmation."""
+
+    with get_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO pending_reattempts (
+                conversation_id,
+                awb,
+                reattempt_date,
+                reattempt_slot,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+
+            ON CONFLICT(conversation_id) DO UPDATE SET
+                awb = excluded.awb,
+                reattempt_date = excluded.reattempt_date,
+                reattempt_slot = excluded.reattempt_slot,
+                created_at = excluded.created_at
+            """,
+            (
+                conversation_id,
+                awb,
+                reattempt_date,
+                reattempt_slot,
+                datetime.now(timezone.utc).isoformat()
+            )
+        )
+
+
+def get_pending_reattempt(conversation_id: str):
+    """Retrieve a pending reattempt confirmation."""
+
+    with get_connection() as connection:
+        result = connection.execute(
+            """
+            SELECT
+                awb,
+                reattempt_date,
+                reattempt_slot
+            FROM pending_reattempts
+            WHERE conversation_id = ?
+            """,
+            (conversation_id,)
+        ).fetchone()
+
         return dict(result) if result else None
+
+
+def clear_pending_reattempt(conversation_id: str):
+    """Remove a pending reattempt confirmation."""
+
+    with get_connection() as connection:
+        connection.execute(
+            """
+            DELETE FROM pending_reattempts
+            WHERE conversation_id = ?
+            """,
+            (conversation_id,)
+        )
 
 
 def save_message(
