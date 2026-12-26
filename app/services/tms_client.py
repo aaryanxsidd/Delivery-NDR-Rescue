@@ -192,3 +192,81 @@ class TMSClient:
                     time.sleep(2 ** (attempt - 1))
 
         return all_ndrs
+        
+    def reattempt_shipment(
+        self,
+        awb: str,
+        date: str,
+        slot: str,
+        note: str,
+        idempotency_key: str
+    ):
+        """Schedule a delivery reattempt safely."""
+
+        if not self.api_key:
+            raise ValueError("TMS API key is not configured.")
+
+        if not idempotency_key:
+            raise ValueError("An idempotency key is required.")
+
+        url = f"{self.base_url}/v1/shipments/{awb}/reattempt"
+
+        # The same key must be reused for every retry.
+        request_headers = {
+            **self.headers,
+            "Idempotency-Key": idempotency_key
+        }
+
+        payload = {
+            "date": date,
+            "slot": slot,
+            "note": note
+        }
+
+        max_attempts = 3
+
+        for attempt in range(1, max_attempts + 1):
+
+            self.rate_limiter.acquire()
+
+            try:
+                response = httpx.post(
+                    url,
+                    headers=request_headers,
+                    json=payload,
+                    timeout=15.0
+                )
+
+                if response.status_code == 429:
+
+                    if attempt == max_attempts:
+                        response.raise_for_status()
+
+                    retry_after = response.headers.get("Retry-After", "1")
+
+                    try:
+                        wait_time = max(0, int(retry_after))
+                    except ValueError:
+                        wait_time = 2 ** (attempt - 1)
+
+                    time.sleep(wait_time)
+                    continue
+
+                if response.status_code in (500, 502, 503, 504):
+
+                    if attempt == max_attempts:
+                        response.raise_for_status()
+
+                    time.sleep(2 ** (attempt - 1))
+                    continue
+
+                response.raise_for_status()
+                return response.json()
+
+            except (httpx.TimeoutException, httpx.NetworkError):
+
+                if attempt == max_attempts:
+                    raise
+
+                time.sleep(2 ** (attempt - 1))
+

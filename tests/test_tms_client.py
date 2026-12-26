@@ -120,3 +120,70 @@ def test_get_shipment_retries_after_rate_limit():
 
     # Verify that the client waited for the requested 5 seconds
     mock_sleep.assert_called_once_with(5)
+
+def test_reattempt_shipment_sends_idempotency_key():
+    client = TMSClient()
+    client.api_key = "test-key"
+
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "message": "Reattempt scheduled",
+        "awb": "TEST123"
+    }
+
+    with patch(
+        "app.services.tms_client.httpx.post",
+        return_value=response
+    ) as mock_post:
+
+        result = client.reattempt_shipment(
+            awb="TEST123",
+            date="2026-12-28",
+            slot="morning",
+            note="Customer requested morning delivery",
+            idempotency_key="test-operation-123"
+        )
+
+    assert result["awb"] == "TEST123"
+
+    # Verify the request contains the idempotency key
+    request_headers = mock_post.call_args.kwargs["headers"]
+
+    assert request_headers["Idempotency-Key"] == "test-operation-123"
+
+
+def test_reattempt_reuses_idempotency_key_on_retry():
+    client = TMSClient()
+    client.api_key = "test-key"
+
+    first_response = Mock(status_code=500)
+
+    second_response = Mock(status_code=200)
+    second_response.json.return_value = {
+        "awb": "TEST123",
+        "message": "Reattempt scheduled"
+    }
+
+    with patch(
+        "app.services.tms_client.httpx.post",
+        side_effect=[first_response, second_response]
+    ) as mock_post:
+
+        with patch("app.services.tms_client.time.sleep"):
+            result = client.reattempt_shipment(
+                awb="TEST123",
+                date="2026-12-28",
+                slot="morning",
+                note="Customer requested morning delivery",
+                idempotency_key="test-operation-123"
+            )
+
+    assert result["awb"] == "TEST123"
+    assert mock_post.call_count == 2
+
+    # Both requests must use the same idempotency key
+    first_headers = mock_post.call_args_list[0].kwargs["headers"]
+    second_headers = mock_post.call_args_list[1].kwargs["headers"]
+
+    assert first_headers["Idempotency-Key"] == "test-operation-123"
+    assert second_headers["Idempotency-Key"] == "test-operation-123"
