@@ -25,3 +25,6 @@ Thumbs.db
 
 # Original customer and shipment data
 data/raw/
+
+# Local SQLite database
+data/*.db
