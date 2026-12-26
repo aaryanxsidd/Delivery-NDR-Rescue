@@ -169,7 +169,10 @@ class TMSClient:
                     response.raise_for_status()
                     data = response.json()
 
-                    all_ndrs.extend(data.get("ndrs", []))
+                    # Support both old and new TMS response formats.
+                    records = data.get("data", data.get("ndrs", []))
+                    all_ndrs.extend(records)
+
                     page = data.get("next_page")
 
                     break
