@@ -24,12 +24,14 @@ class RateLimiter:
             with self.lock:
                 now = time.monotonic()
 
+                # Remove expired request timestamps
                 while (
                     self.request_times
                     and now - self.request_times[0] >= self.window_seconds
                 ):
                     self.request_times.popleft()
 
+                # Allow the request if under the limit
                 if len(self.request_times) < self.max_requests:
                     self.request_times.append(now)
                     return
@@ -192,16 +194,14 @@ class TMSClient:
                     time.sleep(2 ** (attempt - 1))
 
         return all_ndrs
-        
-    def reattempt_shipment(
+
+    def _write_request(
         self,
-        awb: str,
-        date: str,
-        slot: str,
-        note: str,
+        url: str,
+        payload: dict,
         idempotency_key: str
     ):
-        """Schedule a delivery reattempt safely."""
+        """Send a reliable, idempotent TMS write request."""
 
         if not self.api_key:
             raise ValueError("TMS API key is not configured.")
@@ -209,18 +209,10 @@ class TMSClient:
         if not idempotency_key:
             raise ValueError("An idempotency key is required.")
 
-        url = f"{self.base_url}/v1/shipments/{awb}/reattempt"
-
-        # The same key must be reused for every retry.
+        # Reuse the same key for every retry
         request_headers = {
             **self.headers,
             "Idempotency-Key": idempotency_key
-        }
-
-        payload = {
-            "date": date,
-            "slot": slot,
-            "note": note
         }
 
         max_attempts = 3
@@ -237,6 +229,7 @@ class TMSClient:
                     timeout=15.0
                 )
 
+                # Handle rate limiting
                 if response.status_code == 429:
 
                     if attempt == max_attempts:
@@ -252,6 +245,7 @@ class TMSClient:
                     time.sleep(wait_time)
                     continue
 
+                # Handle temporary server errors
                 if response.status_code in (500, 502, 503, 504):
 
                     if attempt == max_attempts:
@@ -270,3 +264,112 @@ class TMSClient:
 
                 time.sleep(2 ** (attempt - 1))
 
+    def reattempt_shipment(
+        self,
+        awb: str,
+        date: str,
+        slot: str,
+        note: str,
+        idempotency_key: str
+    ):
+        """Schedule a delivery reattempt safely."""
+
+        url = f"{self.base_url}/v1/shipments/{awb}/reattempt"
+
+        payload = {
+            "date": date,
+            "slot": slot,
+            "note": note
+        }
+
+        return self._write_request(
+            url=url,
+            payload=payload,
+            idempotency_key=idempotency_key
+        )
+
+    
+    def update_address(
+        self,
+        awb: str,
+        line1: str,
+        landmark: str,
+        city: str,
+        pincode: str,
+        idempotency_key: str
+    ):
+        """Update the delivery address for a shipment."""
+
+        url = f"{self.base_url}/v1/shipments/{awb}/address"
+
+        payload = {
+            "line1": line1,
+            "landmark": landmark,
+            "city": city,
+            "pincode": pincode
+        }
+
+        return self._write_request(
+            url=url,
+            payload=payload,
+            idempotency_key=idempotency_key
+        )
+
+    
+    def convert_to_prepaid(
+        self,
+        awb: str,
+        idempotency_key: str
+    ):
+        """Convert a shipment from COD to prepaid."""
+
+        url = f"{self.base_url}/v1/shipments/{awb}/payment-mode"
+
+        payload = {
+            "mode": "prepaid"
+        }
+
+        return self._write_request(
+            url=url,
+            payload=payload,
+            idempotency_key=idempotency_key
+        )
+
+    
+    def mark_rto(
+        self,
+        awb: str,
+        reason: str,
+        idempotency_key: str
+    ):
+        """Mark a shipment for Return to Origin."""
+
+        url = f"{self.base_url}/v1/shipments/{awb}/rto"
+
+        payload = {
+            "reason": reason
+        }
+
+        return self._write_request(
+            url=url,
+            payload=payload,
+            idempotency_key=idempotency_key
+        )
+
+    
+    def opt_out_customer(
+        self,
+        awb: str,
+        idempotency_key: str
+    ):
+        """Register a customer's request to stop further messages."""
+
+        url = f"{self.base_url}/v1/shipments/{awb}/opt-out"
+
+        payload = {}
+
+        return self._write_request(
+            url=url,
+            payload=payload,
+            idempotency_key=idempotency_key
+        )

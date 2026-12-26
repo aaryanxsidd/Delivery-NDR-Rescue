@@ -187,3 +187,161 @@ def test_reattempt_reuses_idempotency_key_on_retry():
 
     assert first_headers["Idempotency-Key"] == "test-operation-123"
     assert second_headers["Idempotency-Key"] == "test-operation-123"
+
+
+def test_write_request_sends_idempotency_key():
+    client = TMSClient()
+    client.api_key = "test-key"
+
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "message": "Success"
+    }
+
+    with patch(
+        "app.services.tms_client.httpx.post",
+        return_value=response
+    ) as mock_post:
+
+        result = client._write_request(
+            url="https://example.com/test",
+            payload={"test": True},
+            idempotency_key="operation-123"
+        )
+
+    assert result["message"] == "Success"
+
+    request_headers = mock_post.call_args.kwargs["headers"]
+    assert request_headers["Idempotency-Key"] == "operation-123"
+
+
+def test_update_address_sends_correct_payload():
+    client = TMSClient()
+    client.api_key = "test-key"
+
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "message": "Address updated",
+        "awb": "TEST123"
+    }
+
+    with patch(
+        "app.services.tms_client.httpx.post",
+        return_value=response
+    ) as mock_post:
+
+        result = client.update_address(
+            awb="TEST123",
+            line1="House 10, Main Road",
+            landmark="Near City Mall",
+            city="Bhubaneswar",
+            pincode="751001",
+            idempotency_key="address-update-123"
+        )
+
+    assert result["awb"] == "TEST123"
+
+    request = mock_post.call_args
+
+    assert request.kwargs["json"]["line1"] == "House 10, Main Road"
+    assert request.kwargs["json"]["landmark"] == "Near City Mall"
+    assert request.kwargs["json"]["city"] == "Bhubaneswar"
+    assert request.kwargs["json"]["pincode"] == "751001"
+
+
+def test_convert_to_prepaid_sends_correct_payload():
+    client = TMSClient()
+    client.api_key = "test-key"
+
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "message": "Payment link generated",
+        "awb": "TEST123"
+    }
+
+    with patch(
+        "app.services.tms_client.httpx.post",
+        return_value=response
+    ) as mock_post:
+
+        result = client.convert_to_prepaid(
+            awb="TEST123",
+            idempotency_key="prepaid-operation-123"
+        )
+
+    assert result["awb"] == "TEST123"
+
+    request = mock_post.call_args
+
+    assert request.kwargs["json"] == {
+        "mode": "prepaid"
+    }
+
+    assert request.kwargs["headers"]["Idempotency-Key"] == (
+        "prepaid-operation-123"
+    )
+
+
+def test_mark_rto_sends_correct_payload():
+    client = TMSClient()
+    client.api_key = "test-key"
+
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "message": "Shipment marked for RTO",
+        "awb": "TEST123"
+    }
+
+    with patch(
+        "app.services.tms_client.httpx.post",
+        return_value=response
+    ) as mock_post:
+
+        result = client.mark_rto(
+            awb="TEST123",
+            reason="Customer refused delivery",
+            idempotency_key="rto-operation-123"
+        )
+
+    assert result["awb"] == "TEST123"
+
+    request = mock_post.call_args
+
+    assert request.kwargs["json"] == {
+        "reason": "Customer refused delivery"
+    }
+
+    assert request.kwargs["headers"]["Idempotency-Key"] == (
+        "rto-operation-123"
+    )
+
+
+def test_opt_out_sends_empty_payload_and_idempotency_key():
+    client = TMSClient()
+    client.api_key = "test-key"
+
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "message": "Customer opted out",
+        "awb": "TEST123"
+    }
+
+    with patch(
+        "app.services.tms_client.httpx.post",
+        return_value=response
+    ) as mock_post:
+
+        result = client.opt_out_customer(
+            awb="TEST123",
+            idempotency_key="optout-operation-123"
+        )
+
+    assert result["awb"] == "TEST123"
+
+    request = mock_post.call_args
+
+    assert request.kwargs["json"] == {}
+
+    assert request.kwargs["headers"]["Idempotency-Key"] == (
+        "optout-operation-123"
+    )
