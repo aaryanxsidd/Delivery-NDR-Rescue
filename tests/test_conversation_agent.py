@@ -30,9 +30,18 @@ def test_detects_customer_refusal():
 
 def test_detects_prepaid_request():
     agent = ConversationAgent()
+
+    # First, the customer requests online payment.
     result = agent.process_message("I want to pay online")
 
-    assert result.action == ActionType.PREPAID
+    assert result.action == ActionType.REDIRECT
+    assert agent.state == "confirm_prepaid"
+
+    # The agent must wait for explicit confirmation.
+    confirmation = agent.process_message("Yes")
+
+    assert confirmation.action == ActionType.PREPAID
+    assert agent.state == "idle"
 
 
 def test_detects_stop_request():
@@ -276,7 +285,6 @@ def test_sunday_reattempt_date_is_rejected():
     # Monday 28 December + 6 days is Sunday 3 January.
     agent.today = lambda: date(2026, 12, 28)
 
-    # Set the date directly to verify the Sunday validation rule.
     sunday = date(2027, 1, 3)
 
     assert agent.validate_reattempt_date(sunday) is False

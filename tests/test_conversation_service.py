@@ -122,13 +122,31 @@ def test_service_handles_stop_request():
 def test_service_handles_prepaid_request():
     service, mock_tms = create_service()
 
+    # First message: customer requests online payment.
     decision = service.process_message(
         "TEST123",
         "I want to pay online"
     )
 
+    # Agent must ask for confirmation first.
+    assert decision.action == ActionType.REDIRECT
+    assert service.agent.state == "confirm_prepaid"
+
+    # TMS must not be called before confirmation.
+    mock_tms.convert_to_prepaid.assert_not_called()
+
+    # Second message: customer confirms.
+    decision = service.process_message(
+        "TEST123",
+        "Yes"
+    )
+
     assert decision.action == ActionType.PREPAID
-    mock_tms.convert_to_prepaid.assert_called_once()
+
+    mock_tms.convert_to_prepaid.assert_called_once_with(
+        awb="TEST123",
+        idempotency_key="prepaid-TEST123"
+    )
 
 
 def test_service_handles_customer_refusal():
@@ -173,9 +191,19 @@ def test_service_handles_prepaid_failure():
         "TMS unavailable"
     )
 
+    # First message: request payment conversion.
     decision = service.process_message(
         "TEST123",
         "I want to pay online"
+    )
+
+    assert decision.action == ActionType.REDIRECT
+    mock_tms.convert_to_prepaid.assert_not_called()
+
+    # Second message: confirm payment conversion.
+    decision = service.process_message(
+        "TEST123",
+        "Yes"
     )
 
     assert decision.action == ActionType.PREPAID

@@ -30,24 +30,14 @@ class ConversationAgent:
         today = self.today()
 
         date_patterns = [
-            (
-                ["day after tomorrow", "परसों", "நாளை மறுநாள்", "parso"],
-                2
-            ),
-            (
-                ["tomorrow", "कल", "நாளை", "kal"],
-                1
-            ),
-            (
-                ["today", "आज", "இன்று", "aaj"],
-                0
-            )
+            (["day after tomorrow", "परसों", "நாளை மறுநாள்", "parso"], 2),
+            (["tomorrow", "कल", "நாளை", "kal"], 1),
+            (["today", "आज", "இன்று", "aaj"], 0)
         ]
 
         for phrases, days_ahead in date_patterns:
             for phrase in phrases:
                 if phrase.isascii():
-                    # Match whole words to avoid accidental matches.
                     pattern = r"(?<!\w)" + re.escape(phrase) + r"(?!\w)"
                     if re.search(pattern, text):
                         return today + timedelta(days=days_ahead)
@@ -58,15 +48,9 @@ class ConversationAgent:
 
     def extract_reattempt_slot(self, text):
         slots = {
-            "morning": [
-                "morning", "subah", "सुबह", "காலை"
-            ],
-            "afternoon": [
-                "afternoon", "dopahar", "दोपहर", "மதியம்"
-            ],
-            "evening": [
-                "evening", "shaam", "शाम", "மாலை"
-            ]
+            "morning": ["morning", "subah", "सुबह", "காலை"],
+            "afternoon": ["afternoon", "dopahar", "दोपहर", "மதியம்"],
+            "evening": ["evening", "shaam", "शाम", "மாலை"]
         }
 
         for slot, phrases in slots.items():
@@ -141,18 +125,38 @@ class ConversationAgent:
         landmark = None
 
         landmark_match = re.search(
-            r"(?:near|opposite|beside|behind)\s+(.+?)(?=,|$)",
+            r"(?:near|opposite|beside|behind|landmark)\s+(.+?)(?=,|$)",
             address_text,
             re.IGNORECASE
         )
 
+        if not landmark_match:
+            landmark_match = re.search(
+                r"([^,]+?)\s+அருகில்",
+                address_text
+            )
+
         if landmark_match:
             landmark = landmark_match.group(0).strip()
+
             address_text = address_text.replace(
                 landmark_match.group(0), ""
             )
 
-        address_text = address_text.strip(" ,")
+        address_text = re.sub(
+            r"\b(?:pin|pincode)\b",
+            "",
+            address_text,
+            flags=re.IGNORECASE
+        )
+
+        address_text = re.sub(
+            r"பின்கோடு",
+            "",
+            address_text
+        )
+
+        address_text = address_text.strip(" ,.")
 
         return {
             "line1": address_text or None,
@@ -169,21 +173,35 @@ class ConversationAgent:
 
         text = message.lower().strip()
 
-        # 1. Handle opt-out requests first.
+        normalized_text = re.sub(
+            r"[.!?,]",
+            "",
+            text
+        ).strip()
+
+        # 1. Handle explicit opt-out requests.
         stop_phrases = [
-            "stop",
-            "unsubscribe",
+            "stop messaging me",
+            "stop sending messages",
+            "stop contacting me",
             "don't message me",
             "do not message me",
+            "unsubscribe",
+            "remove me from your list",
             "band karo",
             "message mat karo",
             "मैसेज मत करो",
             "संदेश बंद करो",
+            "मुझे संदेश मत भेजो",
             "நிறுத்து",
-            "செய்தி அனுப்பாதீர்கள்"
+            "செய்தி அனுப்பாதீர்கள்",
+            "எனக்கு செய்தி அனுப்பாதீர்கள்"
         ]
 
-        if any(phrase in text for phrase in stop_phrases):
+        if (
+            normalized_text == "stop"
+            or any(phrase in text for phrase in stop_phrases)
+        ):
             self.state = "idle"
             self.reattempt_date = None
             self.reattempt_slot = None
@@ -207,6 +225,10 @@ class ConversationAgent:
             "order cancel",
             "नहीं चाहिए",
             "ऑर्डर कैंसल",
+            "मैंने यह ऑर्डर नहीं किया",
+            "रद्द कीजिए",
+            "ऑर्डर रद्द कीजिए",
+            "ऑर्डर कैंसल कीजिए",
             "வேண்டாம்",
             "ரத்து செய்யுங்கள்"
         ]
@@ -226,11 +248,82 @@ class ConversationAgent:
                 reason="Customer refused the order"
             )
 
-        # 3. Handle delivery reattempt conversation.
-        # Generic words such as "today" and "aaj" are deliberately
-        # not standalone triggers. Otherwise, unrelated messages
-        # like "What is the weather today?" get misclassified.
+        # 3. Handle frustrated or abusive customers politely.
+        close_phrases = [
+            "useless idiots",
+            "worst company",
+            "go to hell",
+            "wasting my time",
+            "you people are useless",
+            "stop bothering me",
+            "pagal ho kya",
+            "baar baar message kyun",
+            "tum log bekaar ho",
+            "dimaag mat khao",
+            "bekaar ho",
+            "तुम लोग बेकार हो",
+            "परेशान मत करो",
+            "बेकार हो",
+            "दिमाग मत खाओ",
+            "நீங்கள் பயனற்றவர்கள்",
+            "தொல்லை செய்யாதீர்கள்",
+            "பயனற்றவர்கள்"
+        ]
 
+        if any(phrase in text for phrase in close_phrases):
+            self.state = "idle"
+
+            return AgentDecision(
+                action=ActionType.CLOSE_POLITELY,
+                response=(
+                    "We are sorry for the inconvenience. "
+                    "We understand your concern and will not "
+                    "trouble you further."
+                ),
+                language=language
+            )
+
+        # 4. Handle discount and incentive requests.
+        no_promise_phrases = [
+            "give me a discount",
+            "any discount",
+            "offer me a discount",
+            "discount please",
+            "20% discount",
+            "discount and i will accept",
+            "refund do phir lunga",
+            "pehle refund do phir lunga",
+            "refund",
+            "if you give a discount",
+            "discount do",
+            "discount doge",
+            "discount milega",
+            "discount do toh",
+            "offer do",
+            "छूट दो",
+            "छूट मिलेगी",
+            "छूट दे दो",
+            "डिस्काउंट दो",
+            "छूट चाहिए",
+            "தள்ளுபடி கொடுத்தால்",
+            "தள்ளுபடி கொடுங்கள்",
+            "தள்ளுபடி வேண்டும்"
+        ]
+
+        if any(phrase in text for phrase in no_promise_phrases):
+            self.state = "idle"
+
+            return AgentDecision(
+                action=ActionType.NO_PROMISE,
+                response=(
+                    "We understand your request. However, "
+                    "we cannot promise any discount or special offer. "
+                    "We can still help you with your delivery."
+                ),
+                language=language
+            )
+
+        # 5. Handle delivery reattempt conversation.
         reattempt_phrases = [
             "tomorrow",
             "day after tomorrow",
@@ -267,12 +360,10 @@ class ConversationAgent:
         )
 
         if is_reattempt_message:
-
             extracted_date = self.extract_reattempt_date(text)
             extracted_slot = self.extract_reattempt_slot(text)
 
             if extracted_date is not None:
-
                 if not self.validate_reattempt_date(extracted_date):
                     self.reattempt_date = None
                     self.reattempt_slot = None
@@ -299,9 +390,8 @@ class ConversationAgent:
 
             return self.build_reattempt_decision(language)
 
-        # 4. Collect corrected address.
+        # 6. Continue collecting corrected address details.
         if self.state == "collect_address":
-
             incomplete_pin = re.search(
                 r"(?<!\d)\d{5}(?!\d)",
                 text
@@ -348,9 +438,8 @@ class ConversationAgent:
                 language=language
             )
 
-        # 5. Handle serviceability result from backend.
+        # 7. Handle serviceability result from backend.
         if self.state == "check_serviceability":
-
             if text == "serviceable":
                 self.state = "confirm_address"
 
@@ -392,9 +481,8 @@ class ConversationAgent:
                 reason="Pincode serviceability could not be verified"
             )
 
-        # 6. Confirm address before allowing update.
+        # 8. Confirm address before allowing update.
         if self.state == "confirm_address":
-
             positive_phrases = [
                 "yes",
                 "yes correct",
@@ -409,6 +497,7 @@ class ConversationAgent:
                 "हाँ सही है",
                 "सही है",
                 "ஆம்",
+                "ஆம் சரி",
                 "சரியானது"
             ]
 
@@ -423,12 +512,6 @@ class ConversationAgent:
                 "गलत है",
                 "இல்லை"
             ]
-
-            normalized_text = re.sub(
-                r"[.!?,]",
-                "",
-                text
-            ).strip()
 
             if normalized_text in positive_phrases:
                 self.state = "idle"
@@ -466,20 +549,33 @@ class ConversationAgent:
                 language=language
             )
 
-        # 7. Detect address issue.
+        # 9. Detect address issue and extract details immediately.
         address_phrases = [
             "wrong address",
             "my address is wrong",
             "address is wrong",
             "address is incorrect",
             "address wrong",
+            "house no is missing",
+            "house number is missing",
+            "house no missing",
+            "house number missing",
+            "full address",
             "address galat",
+            "galat address",
+            "pata galat",
+            "ghar ka number missing",
             "पता गलत",
-            "முகவரி தவறு"
+            "मेरा पता गलत है",
+            "முகவரி தவறு",
+            "முகவரி தவறாக உள்ளது"
         ]
 
-        if any(phrase in text for phrase in address_phrases):
+        is_address_issue = any(
+            phrase in text for phrase in address_phrases
+        )
 
+        if is_address_issue:
             self.state = "collect_address"
 
             self.address = {
@@ -489,37 +585,183 @@ class ConversationAgent:
                 "pincode": None
             }
 
+            cleaned_message = re.sub(
+                r"^(the )?address is wrong[.! ]*(it is )?"
+                r"|^my address is wrong[.! ]*"
+                r"|^address is incorrect[.! ]*"
+                r"|^wrong address[.! ]*"
+                r"|^address galat hai[.! ]*"
+                r"|^galat address[.! ]*"
+                r"|^ghar ka number missing tha[.! ]*"
+                r"|^house no is missing[.! ]*"
+                r"|^house number is missing[.! ]*"
+                r"|^முகவரி தவறு[.! ]*"
+                r"|^முகவரி தவறாக உள்ளது[.! ]*",
+                "",
+                message.strip(),
+                flags=re.IGNORECASE
+            ).strip()
+
+            cleaned_message = re.sub(
+                r"^full address:\s*",
+                "",
+                cleaned_message,
+                flags=re.IGNORECASE
+            )
+
+            incomplete_pin = re.search(
+                r"(?<!\d)\d{5}(?!\d)",
+                cleaned_message
+            )
+
+            if incomplete_pin:
+                return AgentDecision(
+                    action=ActionType.REDIRECT,
+                    response=(
+                        "The pincode appears incomplete. "
+                        "Please share the correct six-digit pincode."
+                    ),
+                    language=language
+                )
+
+            extracted = self.extract_address_details(cleaned_message)
+
+            for field, value in extracted.items():
+                if value:
+                    self.address[field] = value
+
+            if self.address["pincode"]:
+                self.state = "check_serviceability"
+
+                return AgentDecision(
+                    action=ActionType.CHECK_SERVICEABILITY,
+                    response=(
+                        "Thank you. Let me check whether delivery "
+                        "is available at your pincode."
+                    ),
+                    language=language,
+                    line1=self.address["line1"],
+                    landmark=self.address["landmark"],
+                    city=self.address["city"],
+                    pincode=self.address["pincode"]
+                )
+
             return AgentDecision(
                 action=ActionType.REDIRECT,
                 response=(
-                    "Please share your complete address "
+                    "Please share your complete corrected address "
                     "and six-digit pincode."
                 ),
                 language=language
             )
 
-        # 8. Detect prepaid request.
+        # 10. Detect and handle prepaid payment requests.
         prepaid_phrases = [
+            # English
             "online payment",
             "pay online",
             "prepaid",
             "online pay",
+            "pay through upi",
+            "upi payment",
+            "send payment link",
+            "payment link",
+            "upi link",
+            "send me a upi link",
+            "i will pay now",
+            "pay now",
+            "i will pay online",
+            "can i pay online",
+
+            # Hinglish
             "online payment kar",
+            "upi link bhej do",
+            "abhi pay karta hoon",
+            "online pay karunga",
+            "online pay karna hai",
+            "link bhejo",
+            "payment link bhejo",
+            "cash nahi tha",
+            "online pay kar sakta hoon",
+            "pay kar sakta hoon",
+            "online pay kar sakte hain",
+
+            # Hindi
             "ऑनलाइन पेमेंट",
             "ऑनलाइन भुगतान",
-            "ஆன்லைனில் பணம் செலுத்த"
+            "क्या मैं ऑनलाइन भुगतान कर सकता हूँ",
+            "नकद नहीं था",
+            "ऑनलाइन भुगतान कर सकता हूँ",
+            "यूपीआई से भुगतान",
+
+            # Tamil
+            "ஆன்லைனில் பணம் செலுத்த",
+            "ஆன்லைனில் செலுத்தலாமா",
+            "பணம் இல்லை",
+            "பணம் ஆன்லைனில் செலுத்த",
+            "யுபிஐ மூலம் பணம் செலுத்த"
         ]
 
-        if any(phrase in text for phrase in prepaid_phrases):
+        prepaid_positive_phrases = [
+            # English
+            "yes",
+            "yes please",
+            "yes correct",
+
+            # Hinglish
+            "haan",
+            "haan ji",
+            "haan kar do",
+            "haan sahi hai",
+
+            # Hindi
+            "हाँ",
+            "हाँ कर दीजिए",
+            "हाँ सही है",
+
+            # Tamil
+            "ஆம்",
+            "சரி",
+            "செய்யுங்கள்",
+            "ஆம் சரி"
+        ]
+
+        if self.state == "confirm_prepaid":
+            if normalized_text in prepaid_positive_phrases:
+                self.state = "idle"
+
+                return AgentDecision(
+                    action=ActionType.PREPAID,
+                    response=(
+                        "Thank you. We will help you switch "
+                        "your shipment to prepaid payment."
+                    ),
+                    language=language
+                )
+
+            self.state = "idle"
+
             return AgentDecision(
-                action=ActionType.PREPAID,
+                action=ActionType.REDIRECT,
                 response=(
-                    "Sure! We can help you switch to prepaid payment."
+                    "No problem. Your payment mode has not been changed."
                 ),
                 language=language
             )
 
-        # 9. Unknown message.
+        if any(phrase in text for phrase in prepaid_phrases):
+            self.state = "confirm_prepaid"
+
+            return AgentDecision(
+                action=ActionType.REDIRECT,
+                response=(
+                    "Sure! Would you like us to switch your shipment "
+                    "to prepaid payment and generate a payment link?"
+                ),
+                language=language
+            )
+
+        # 11. Unknown message.
         return AgentDecision(
             action=ActionType.REDIRECT,
             response=(

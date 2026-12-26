@@ -1,110 +1,270 @@
-import sys
+﻿import json
+from collections import Counter, defaultdict
 from pathlib import Path
 
-# Add the project root to Python's import path
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
-
-
-import json
-from collections import defaultdict
-
 from app.agents.conversation_agent import ConversationAgent
-from app.models.agent_decision import ActionType
 
 
-DATASET_PATH = (
-    PROJECT_ROOT
-    / "data"
-    / "raw"
-    / "extracted"
-    / "sample_conversations.jsonl"
-)
+DATASET_PATH = Path("data/raw/extracted/sample_conversations.jsonl")
+REPORT_PATH = Path("data/evaluation/baseline_report.json")
 
 
-def evaluate_agent():
+def action_name(decision):
+    """Convert an AgentDecision action into a plain string."""
+    action = decision.action
+
+    if hasattr(action, "value"):
+        return action.value
+
+    return str(action)
+
+
+def evaluate_conversation(record):
+    """
+    Evaluate one conversation without making live TMS calls.
+
+    When the agent requests pincode serviceability, simulate a
+    successful serviceability response locally.
+    """
 
     agent = ConversationAgent()
 
-    total = 0
-    correct = 0
+    turns = record.get("customer_turns", [])
+    language = record.get("language", "en")
 
-    results_by_action = defaultdict(
-        lambda: {"total": 0, "correct": 0}
+    action_history = []
+
+    if not turns:
+        return "no_reply", action_history, None
+
+    predicted = "redirect"
+
+    # Outcomes that should not be overwritten by later messages.
+    terminal_actions = {
+        "rto",
+        "opt_out",
+        "close_politely",
+        "no_promise",
+        "prepaid",
+        "address_update",
+    }
+
+    for turn in turns:
+        decision = agent.process_message(turn, language)
+        current_action = action_name(decision)
+
+        action_history.append(current_action)
+
+        # Simulate the backend's serviceability response.
+        # This does NOT make a real TMS request.
+        if current_action == "check_serviceability":
+            decision = agent.process_message(
+                "serviceable",
+                language
+            )
+
+            current_action = action_name(decision)
+
+            action_history.append(
+                "simulated_serviceability:serviceable"
+            )
+
+            action_history.append(current_action)
+
+        predicted = current_action
+
+        # Do not let later messages overwrite a terminal outcome.
+        if predicted in terminal_actions:
+            break
+
+    return predicted, action_history, None
+
+
+def main():
+    if not DATASET_PATH.exists():
+        raise FileNotFoundError(
+            f"Dataset not found: {DATASET_PATH}"
+        )
+
+    records = []
+
+    with DATASET_PATH.open(encoding="utf-8") as file:
+        for line in file:
+            if line.strip():
+                records.append(json.loads(line))
+
+    total = len(records)
+
+    correct = 0
+    errors = []
+
+    language_stats = defaultdict(
+        lambda: {"correct": 0, "total": 0}
     )
 
-    with open(DATASET_PATH, "r", encoding="utf-8") as file:
+    action_stats = defaultdict(
+        lambda: {"correct": 0, "total": 0}
+    )
 
-        for line in file:
+    confusion_matrix = defaultdict(Counter)
+    predicted_distribution = Counter()
+    evaluation_failures = []
 
-            conversation = json.loads(line)
+    for record in records:
+        conversation_id = record["conversation_id"]
+        language = record.get("language", "unknown")
+        expected = record["gold"]["action"]
 
-            # Expected outcome from the dataset
-            expected = conversation["gold"]["action"]
+        try:
+            predicted, action_history, _ = evaluate_conversation(
+                record
+            )
 
-            # Customer messages
-            customer_turns = conversation["customer_turns"]
+        except Exception as exc:
+            evaluation_failures.append({
+                "conversation_id": conversation_id,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            })
+            continue
 
-            # Handle conversations where the customer never replies
-            if not customer_turns:
-                predicted = ActionType.NO_REPLY.value
+        predicted_distribution[predicted] += 1
+        confusion_matrix[expected][predicted] += 1
 
-            else:
-                # Process each customer message in order
-                decisions = []
+        language_stats[language]["total"] += 1
+        action_stats[expected]["total"] += 1
 
-                for message in customer_turns:
-                    result = agent.process_message(
-                        message,
-                        conversation["language"]
-                    )
+        is_correct = predicted == expected
 
-                    decisions.append(result.action.value)
+        if is_correct:
+            correct += 1
+            language_stats[language]["correct"] += 1
+            action_stats[expected]["correct"] += 1
 
-                # Use the last recognised intent.
-                # If none was recognised, use redirect.
-                recognised = [
-                    action for action in decisions
-                    if action != ActionType.REDIRECT.value
-                ]
+        else:
+            errors.append({
+                "conversation_id": conversation_id,
+                "language": language,
+                "reason_code": record.get("reason_code"),
+                "expected": expected,
+                "predicted": predicted,
+                "action_history": action_history,
+            })
 
-                predicted = (
-                    recognised[-1]
-                    if recognised
-                    else ActionType.REDIRECT.value
-                )
+    evaluated = total - len(evaluation_failures)
 
-            total += 1
+    accuracy = (
+        correct / evaluated * 100
+        if evaluated else 0
+    )
 
-            action_stats = results_by_action[expected]
-            action_stats["total"] += 1
+    report = {
+        "evaluation_type": (
+            "Offline agent evaluation with simulated "
+            "successful serviceability responses"
+        ),
 
-            if predicted == expected:
-                correct += 1
-                action_stats["correct"] += 1
+        "total_conversations": total,
+        "evaluated_conversations": evaluated,
+        "correct_predictions": correct,
+        "incorrect_predictions": len(errors),
+        "evaluation_failures": len(evaluation_failures),
+        "overall_accuracy_percent": round(accuracy, 2),
 
-    accuracy = (correct / total) * 100 if total else 0
+        "accuracy_by_language": {
+            language: {
+                "correct": values["correct"],
+                "total": values["total"],
+                "accuracy_percent": round(
+                    values["correct"] / values["total"] * 100,
+                    2
+                ) if values["total"] else 0,
+            }
+            for language, values in language_stats.items()
+        },
 
-    print("\n========== AGENT EVALUATION ==========")
-    print(f"Total conversations : {total}")
-    print(f"Correct predictions : {correct}")
-    print(f"Incorrect predictions: {total - correct}")
-    print(f"Accuracy            : {accuracy:.2f}%")
+        "accuracy_by_expected_action": {
+            action: {
+                "correct": values["correct"],
+                "total": values["total"],
+                "accuracy_percent": round(
+                    values["correct"] / values["total"] * 100,
+                    2
+                ) if values["total"] else 0,
+            }
+            for action, values in action_stats.items()
+        },
 
-    print("\n========== RESULTS BY ACTION ==========")
+        "predicted_action_distribution": dict(
+            predicted_distribution
+        ),
 
-    for action, stats in sorted(results_by_action.items()):
+        "confusion_matrix": {
+            expected: dict(predictions)
+            for expected, predictions in confusion_matrix.items()
+        },
 
-        action_accuracy = (
-            stats["correct"] / stats["total"] * 100
+        "errors": errors,
+        "evaluation_errors": evaluation_failures,
+    }
+
+    REPORT_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with REPORT_PATH.open("w", encoding="utf-8") as file:
+        json.dump(
+            report,
+            file,
+            indent=4,
+            ensure_ascii=False
+        )
+
+    print("\n========== REVISED G1 EVALUATION ==========\n")
+
+    print("Total conversations:", total)
+    print("Evaluated conversations:", evaluated)
+    print("Correct predictions:", correct)
+    print("Incorrect predictions:", len(errors))
+    print("Evaluation failures:", len(evaluation_failures))
+    print("Overall accuracy:", f"{accuracy:.2f}%")
+
+    print("\nAccuracy by language:")
+
+    for language, values in language_stats.items():
+        percentage = (
+            values["correct"] / values["total"] * 100
+            if values["total"] else 0
         )
 
         print(
-            f"{action:18} "
-            f"{stats['correct']}/{stats['total']} "
-            f"({action_accuracy:.2f}%)"
+            f"{language}: "
+            f"{values['correct']}/{values['total']} "
+            f"({percentage:.2f}%)"
         )
+
+    print("\nAccuracy by expected action:")
+
+    for action, values in action_stats.items():
+        percentage = (
+            values["correct"] / values["total"] * 100
+            if values["total"] else 0
+        )
+
+        print(
+            f"{action}: "
+            f"{values['correct']}/{values['total']} "
+            f"({percentage:.2f}%)"
+        )
+
+    print("\nPredicted action distribution:")
+
+    for action, count in predicted_distribution.items():
+        print(f"{action}: {count}")
+
+    print("\nReport saved to:", REPORT_PATH)
 
 
 if __name__ == "__main__":
-    evaluate_agent()
+    main()
