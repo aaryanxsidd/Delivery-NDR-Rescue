@@ -238,6 +238,12 @@ class TMSClient:
                     time.sleep(2 ** (attempt - 1))
                     continue
 
+                if response.status_code >= 400:
+                    raise RuntimeError(
+                        f"TMS request failed with HTTP "
+                        f"{response.status_code}: {response.text}"
+                    )
+
                 response.raise_for_status()
                 return response.json()
 

@@ -1,4 +1,3 @@
-
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -215,20 +214,74 @@ class ConversationAgent:
                 language=language
             )
 
-        # 2. Handle customer refusal.
+        # 2. Handle customer refusal safely.
+        # Check explicit negations and cancellation questions before the
+        # broad refusal keywords below. This prevents a message that merely
+        # mentions cancellation from being treated as an instruction to RTO.
+        negated_refusal_patterns = [
+            r"\b(?:i\s+)?(?:do not|don't|dont)\s+want\s+to\s+cancel\b",
+            r"\b(?:i\s+)?am\s+not\s+interested\s+in\s+cancel(?:l)?ing\b",
+            r"\bwhy\s+(?:are|do)\s+you\s+(?:asking|wanting)\b.*\bcancel\b",
+        ]
+
+        cancellation_question_patterns = [
+            r"\b(?:can|could|should|would)\s+(?:i|we)\s+(?:cancel|cancell?ing)\b",
+            r"\bwhat\s+(?:if|happens\s+if)\b.*\bcancel\b",
+            r"\bhow\s+(?:do|can|would)\s+(?:i|we)\b.*\bcancel\b",
+            r"\b(?:is it possible|can i)\s+to\s+cancel\b",
+        ]
+
+        if any(
+            re.search(pattern, normalized_text)
+            for pattern in negated_refusal_patterns
+        ):
+            return AgentDecision(
+                action=ActionType.REDIRECT,
+                response=(
+                    "Just to confirm, do you want to cancel "
+                    "this order, or would you still like it delivered?"
+                ),
+                language=language,
+                reason="Customer explicitly rejected cancellation"
+            )
+
+        if any(
+            re.search(pattern, normalized_text)
+            for pattern in cancellation_question_patterns
+        ):
+            return AgentDecision(
+                action=ActionType.REDIRECT,
+                response=(
+                    "I can help with that. Are you asking about the "
+                    "cancellation process, or do you want to cancel "
+                    "this order?"
+                ),
+                language=language,
+                reason="Customer asked a question about cancellation"
+            )
+
+        # Explicit refusal and cancellation phrases. Keep the existing
+        # multilingual phrases so the current supported cases remain intact.
         refusal_phrases = [
+            # English
             "cancel",
             "don't want",
             "not interested",
             "refuse",
-            "nahi chahiye",
             "order cancel",
+
+            # Hinglish
+            "nahi chahiye",
+
+            # Hindi
             "नहीं चाहिए",
             "ऑर्डर कैंसल",
             "मैंने यह ऑर्डर नहीं किया",
             "रद्द कीजिए",
             "ऑर्डर रद्द कीजिए",
             "ऑर्डर कैंसल कीजिए",
+
+            # Tamil
             "வேண்டாம்",
             "ரத்து செய்யுங்கள்"
         ]

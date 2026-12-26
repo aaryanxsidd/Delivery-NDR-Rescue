@@ -312,3 +312,40 @@ def test_standalone_today_does_not_start_reattempt():
     result = agent.process_message("Today")
 
     assert result.action == ActionType.REDIRECT
+
+# RTO false-positive regression tests
+
+def test_negated_cancellation_does_not_trigger_rto():
+    agent = ConversationAgent()
+    result = agent.process_message(
+        "I do not want to cancel my order"
+    )
+
+    assert result.action != ActionType.RTO
+
+
+def test_not_interested_in_cancelling_does_not_trigger_rto():
+    agent = ConversationAgent()
+    result = agent.process_message(
+        "I am not interested in cancelling"
+    )
+
+    assert result.action != ActionType.RTO
+
+
+def test_question_about_cancellation_does_not_trigger_rto():
+    agent = ConversationAgent()
+    result = agent.process_message(
+        "Why are you asking me to cancel?"
+    )
+
+    assert result.action != ActionType.RTO
+
+
+def test_explicit_cancellation_still_triggers_rto():
+    agent = ConversationAgent()
+    result = agent.process_message(
+        "Please cancel my order"
+    )
+
+    assert result.action == ActionType.RTO
