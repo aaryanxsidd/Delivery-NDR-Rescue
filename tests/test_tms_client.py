@@ -1,14 +1,16 @@
 
 from unittest.mock import patch, Mock
 
-from app.services.tms_client import TMSClient
+import httpx
+import pytest
+
+from app.services.tms_client import TMSClient, RateLimiter
 
 
 def test_get_shipment_retries_after_server_errors():
     client = TMSClient()
     client.api_key = "test-key"
 
-    # Simulate two failures followed by success
     first_response = Mock(status_code=500)
     second_response = Mock(status_code=500)
     third_response = Mock(status_code=200)
@@ -32,11 +34,7 @@ def test_get_shipment_retries_after_server_errors():
 
     assert result["awb"] == "TEST123"
     assert result["status"] == "in_transit"
-
-    # Confirm that the request was attempted three times
     assert mock_get.call_count == 3
-
-from app.services.tms_client import RateLimiter
 
 
 def test_rate_limiter_waits_when_limit_is_reached():
@@ -57,8 +55,8 @@ def test_rate_limiter_waits_when_limit_is_reached():
             limiter.acquire()
             limiter.acquire()
 
-    # Third request should wait 60 seconds
     mock_sleep.assert_called_once_with(60)
+
 
 def test_get_all_ndrs_fetches_multiple_pages():
     client = TMSClient()
@@ -93,11 +91,9 @@ def test_get_shipment_retries_after_rate_limit():
     client = TMSClient()
     client.api_key = "test-key"
 
-    # First response: server asks us to wait 5 seconds
     first_response = Mock(status_code=429)
     first_response.headers = {"Retry-After": "5"}
 
-    # Second response: successful request
     second_response = Mock(status_code=200)
     second_response.json.return_value = {
         "awb": "TEST123",
@@ -117,9 +113,8 @@ def test_get_shipment_retries_after_rate_limit():
 
     assert result["awb"] == "TEST123"
     assert mock_get.call_count == 2
-
-    # Verify that the client waited for the requested 5 seconds
     mock_sleep.assert_called_once_with(5)
+
 
 def test_reattempt_shipment_sends_idempotency_key():
     client = TMSClient()
@@ -146,9 +141,7 @@ def test_reattempt_shipment_sends_idempotency_key():
 
     assert result["awb"] == "TEST123"
 
-    # Verify the request contains the idempotency key
     request_headers = mock_post.call_args.kwargs["headers"]
-
     assert request_headers["Idempotency-Key"] == "test-operation-123"
 
 
@@ -181,7 +174,6 @@ def test_reattempt_reuses_idempotency_key_on_retry():
     assert result["awb"] == "TEST123"
     assert mock_post.call_count == 2
 
-    # Both requests must use the same idempotency key
     first_headers = mock_post.call_args_list[0].kwargs["headers"]
     second_headers = mock_post.call_args_list[1].kwargs["headers"]
 
@@ -345,3 +337,49 @@ def test_opt_out_sends_empty_payload_and_idempotency_key():
     assert request.kwargs["headers"]["Idempotency-Key"] == (
         "optout-operation-123"
     )
+
+
+def test_pincode_rejects_invalid_format():
+    client = TMSClient()
+
+    with pytest.raises(ValueError, match="exactly 6 digits"):
+        client.check_pincode_serviceability("41102")
+
+
+def test_pincode_rejects_non_numeric_value():
+    client = TMSClient()
+
+    with pytest.raises(ValueError, match="exactly 6 digits"):
+        client.check_pincode_serviceability("ABCDEF")
+
+
+def test_pincode_serviceability_calls_correct_endpoint(monkeypatch):
+    from app.services import tms_client
+
+    monkeypatch.setattr(
+        tms_client.settings,
+        "TMS_API_KEY",
+        "test-key"
+    )
+
+    requested_urls = []
+
+    def mock_get(url, headers, timeout):
+        requested_urls.append(url)
+
+        return httpx.Response(
+            200,
+            json={"serviceable": True},
+            request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(tms_client.httpx, "get", mock_get)
+
+    client = TMSClient()
+
+    result = client.check_pincode_serviceability("411021")
+
+    assert result == {"serviceable": True}
+    assert requested_urls == [
+        f"{client.base_url}/v1/pincodes/411021"
+    ]

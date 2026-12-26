@@ -373,3 +373,60 @@ class TMSClient:
             payload=payload,
             idempotency_key=idempotency_key
         )
+
+    
+    def check_pincode_serviceability(self, pincode: str):
+        """Check whether a pincode is serviceable through TMS."""
+
+        if not pincode.isdigit() or len(pincode) != 6:
+            raise ValueError("Pincode must contain exactly 6 digits.")
+
+        if not self.api_key:
+            raise ValueError("TMS API key is not configured.")
+
+        url = f"{self.base_url}/v1/pincodes/{pincode}"
+
+        max_attempts = 3
+
+        for attempt in range(1, max_attempts + 1):
+
+            self.rate_limiter.acquire()
+
+            try:
+                response = httpx.get(
+                    url,
+                    headers=self.headers,
+                    timeout=15.0
+                )
+
+                if response.status_code == 429:
+                    if attempt == max_attempts:
+                        response.raise_for_status()
+
+                    retry_after = response.headers.get(
+                        "Retry-After", "1"
+                    )
+
+                    try:
+                        wait_time = max(0, int(retry_after))
+                    except ValueError:
+                        wait_time = 2 ** (attempt - 1)
+
+                    time.sleep(wait_time)
+                    continue
+
+                if response.status_code in (500, 502, 503, 504):
+                    if attempt == max_attempts:
+                        response.raise_for_status()
+
+                    time.sleep(2 ** (attempt - 1))
+                    continue
+
+                response.raise_for_status()
+                return response.json()
+
+            except (httpx.TimeoutException, httpx.NetworkError):
+                if attempt == max_attempts:
+                    raise
+
+                time.sleep(2 ** (attempt - 1))
