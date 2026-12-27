@@ -170,3 +170,124 @@ def test_vercel_python_dependency_manifest_and_entrypoint():
 
     from api.index import app as vercel_app
     assert vercel_app.title == "Dellivery NDR Rescue"
+
+
+def test_lifespan_isolates_db_failure_and_reports_health_and_503(tmp_path, monkeypatch):
+    import httpx
+    from app.main import create_app
+
+    database.reset_db_init_state()
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "isolated_fail.db")
+
+    def _failing_init():
+        req = httpx.Request("POST", "https://secret-db.turso.io/v2/pipeline")
+        raise httpx.ConnectError("[Errno 16] Device or resource busy", request=req)
+
+    monkeypatch.setattr(database, "_run_init_db", _failing_init)
+
+    test_app = create_app()
+    with TestClient(test_app) as client:
+        # 1. App starts cleanly; /health and /api/demo/* remain available
+        health = client.get("/health")
+        assert health.status_code == 200
+        h_body = health.json()
+        assert h_body == {
+            "status": "healthy",
+            "database_status": "unavailable",
+            "database_error": "connect_error_ebusy",
+        }
+        assert "secret-db.turso.io" not in health.text
+
+        demo = client.get("/api/demo/metrics")
+        assert demo.status_code == 200
+
+        # 2. DB-dependent endpoint returns 503 instead of fabricated success
+        monkeypatch.setattr(settings, "ENABLE_EVAL_ENDPOINTS", True)
+        eval_res = client.post(
+            "/api/eval/conversations",
+            json={"awb": "AWB-DB-DOWN", "tms_api_key": "k"},
+        )
+        assert eval_res.status_code == 503
+        assert eval_res.json()["error_category"] == "connect_error_ebusy"
+        assert "secret-db.turso.io" not in eval_res.text
+
+        # 3. Diagnostic endpoint is protected without auth (401)
+        assert client.get("/api/ops/diagnostics/db").status_code == 401
+
+
+def test_concurrent_db_initialization_runs_once_and_recovers_health(tmp_path, monkeypatch):
+    import threading
+    from app.main import create_app
+
+    database.reset_db_init_state()
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "concurrent.db")
+
+    call_count = 0
+    count_lock = threading.Lock()
+    orig_run_init = database._run_init_db
+
+    def _counting_init():
+        nonlocal call_count
+        with count_lock:
+            call_count += 1
+        return orig_run_init()
+
+    monkeypatch.setattr(database, "_run_init_db", _counting_init)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: database.ensure_db_initialized(), range(6)))
+
+    assert all(results)
+    assert call_count == 1
+
+    with TestClient(create_app()) as client:
+        h = client.get("/health")
+        assert h.status_code == 200
+        assert h.json() == {
+            "status": "healthy",
+            "database_status": "available",
+            "database_error": None,
+        }
+
+
+def test_ops_db_diagnostics_endpoint_sanitizes_secrets(monkeypatch):
+    from app import db_driver
+
+    secret_url = "libsql://my-secret-db-org.turso.io"
+    secret_token = "super-secret-turso-token-xyz"
+    monkeypatch.setattr(settings, "TURSO_DATABASE_URL", secret_url)
+    monkeypatch.setattr(settings, "TURSO_AUTH_TOKEN", secret_token)
+    monkeypatch.setattr(
+        db_driver.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [("family", "type", "proto", "canon", ("1.2.3.4", 443))],
+    )
+
+    class _FakeResp:
+        status_code = 200
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            return _FakeResp()
+
+    monkeypatch.setattr(db_driver.httpx, "Client", _FakeClient)
+
+    client = authenticate_client(TestClient(app))
+    res = client.get("/api/ops/diagnostics/db")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["connectivity"]["configured"] is True
+    assert body["connectivity"]["dns_ok"] is True
+    assert body["connectivity"]["https_ok"] is True
+    assert body["connectivity"]["https_status"] == 200
+    assert "my-secret-db-org" not in res.text
+    assert secret_token not in res.text

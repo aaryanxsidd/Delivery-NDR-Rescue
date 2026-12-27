@@ -1,12 +1,14 @@
 import base64
 import hashlib
 import os
+import socket
 import sqlite3
 import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -63,6 +65,104 @@ def normalize_turso_http_url(url: str) -> str:
     if cleaned.startswith("libsql://"):
         return "https://" + cleaned[len("libsql://"):]
     return cleaned
+
+
+def _categorize_network_error(exc: Exception) -> str:
+    """Map network/socket exceptions to sanitized categories without secrets or hostnames."""
+    if isinstance(exc, httpx.ConnectTimeout):
+        return "connect_timeout"
+    if isinstance(exc, httpx.ConnectError):
+        cause = getattr(exc, "__cause__", None) or exc
+        err_no = getattr(cause, "errno", None)
+        if err_no == 16 or "Device or resource busy" in str(exc):
+            return "connect_error_ebusy"
+        return "connect_error"
+    if isinstance(exc, httpx.TimeoutException):
+        return "http_timeout"
+    if isinstance(exc, httpx.HTTPError):
+        return "http_error"
+    if isinstance(exc, socket.gaierror):
+        return "dns_gaierror"
+    if isinstance(exc, OSError):
+        if exc.errno == 16:
+            return "os_error_ebusy"
+        return f"os_error_{exc.errno}" if exc.errno is not None else "os_error"
+    return type(exc).__name__
+
+
+def diagnose_turso_connectivity() -> dict[str, Any]:
+    """
+    Safely test DNS resolution and outbound HTTPS connectivity to Turso.
+    Never exposes the database URL, hostname, auth token, or raw error strings.
+    """
+    if not is_turso_configured():
+        return {
+            "configured": False,
+            "mode": "sqlite",
+            "dns_ok": False,
+            "dns_error_category": None,
+            "https_ok": False,
+            "https_status": None,
+            "https_error_category": None,
+        }
+
+    mode = "turso_http" if (is_vercel_serverless() or _libsql is None) else "libsql"
+    http_url = normalize_turso_http_url(settings.TURSO_DATABASE_URL)
+    parsed = urlparse(http_url)
+    hostname = parsed.hostname
+
+    dns_ok = False
+    dns_error_category = None
+    if not hostname or parsed.scheme != "https":
+        dns_error_category = "invalid_url_format"
+    else:
+        try:
+            socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+            dns_ok = True
+        except Exception as exc:
+            dns_error_category = _categorize_network_error(exc)
+
+    https_ok = False
+    https_status = None
+    https_error_category = None
+    if not settings.TURSO_AUTH_TOKEN:
+        https_error_category = "missing_auth_token"
+    elif dns_error_category == "invalid_url_format":
+        https_error_category = "invalid_url_format"
+    else:
+        try:
+            with httpx.Client(
+                headers={
+                    "Authorization": f"Bearer {settings.TURSO_AUTH_TOKEN}",
+                    "Content-Type": "application/json",
+                },
+                timeout=httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=5.0),
+            ) as client:
+                resp = client.post(
+                    f"{http_url}/v2/pipeline",
+                    json={
+                        "requests": [
+                            {"type": "execute", "stmt": {"sql": "SELECT 1"}},
+                            {"type": "close"},
+                        ]
+                    },
+                )
+            https_status = resp.status_code
+            https_ok = 200 <= resp.status_code < 300
+            if not https_ok:
+                https_error_category = f"http_{resp.status_code}"
+        except Exception as exc:
+            https_error_category = _categorize_network_error(exc)
+
+    return {
+        "configured": True,
+        "mode": mode,
+        "dns_ok": dns_ok,
+        "dns_error_category": dns_error_category,
+        "https_ok": https_ok,
+        "https_status": https_status,
+        "https_error_category": https_error_category,
+    }
 
 
 def _encode_hrana_arg(value: Any) -> dict:

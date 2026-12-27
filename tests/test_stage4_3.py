@@ -32,7 +32,9 @@ def test_api_docs_and_sensitive_paths_not_intercepted_by_spa(tmp_path):
     client = TestClient(create_app(frontend_dist_dir=dist))
 
     # Health & API docs remain served by FastAPI
-    assert client.get("/health").json() == {"status": "healthy"}
+    health_body = client.get("/health").json()
+    assert health_body["status"] == "healthy"
+    assert set(health_body.keys()) == {"status", "database_status", "database_error"}
     assert client.get("/openapi.json").status_code == 200
 
     # Protected API routes still return 401, not SPA index.html
@@ -52,4 +54,6 @@ def test_missing_frontend_build_falls_back_cleanly(tmp_path):
     root = client.get("/")
     assert root.status_code == 200
     assert root.json()["status"] == "success"
-    assert client.get("/health").json() == {"status": "healthy"}
+    health_body = client.get("/health").json()
+    assert health_body["status"] == "healthy"
+    assert set(health_body.keys()) == {"status", "database_status", "database_error"}

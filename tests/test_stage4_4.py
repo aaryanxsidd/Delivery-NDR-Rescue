@@ -35,7 +35,8 @@ def test_health_endpoint_unauthenticated_and_no_secret_leakage():
     res = client.get("/health")
     assert res.status_code == 200
     body = res.json()
-    assert body == {"status": "healthy"}
+    assert body["status"] == "healthy"
+    assert set(body.keys()) == {"status", "database_status", "database_error"}
 
 
 def test_sqlite_persistence_across_restarts_and_online_backup_restore(tmp_path, monkeypatch):

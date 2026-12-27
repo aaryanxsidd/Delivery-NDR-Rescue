@@ -1,9 +1,13 @@
 
+import logging
 import sqlite3
 import json
+import threading
 
 from pathlib import Path
 from datetime import datetime, timezone
+
+import httpx
 
 from app.config import settings
 from app.db_driver import open_connection
@@ -17,6 +21,8 @@ from app.services.pii_protection import (
 )
 
 
+logger = logging.getLogger(__name__)
+
 # Project root / data / dellivery.db (or explicit DATABASE_PATH from config)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "dellivery.db"
@@ -26,6 +32,63 @@ DATABASE_PATH = (
     else DEFAULT_DATABASE_PATH
 )
 
+_db_init_lock = threading.Lock()
+_db_initialized = False
+_db_init_error_category: str | None = None
+
+
+class DatabaseUnavailableError(RuntimeError):
+    """Raised when the database cannot be initialized or reached."""
+
+    def __init__(self, error_category: str):
+        self.error_category = error_category
+        super().__init__(f"Database temporarily unavailable ({error_category})")
+
+
+def _sanitize_db_error_category(exc: Exception) -> str:
+    if isinstance(exc, DatabaseUnavailableError):
+        return exc.error_category
+    if isinstance(exc, httpx.ConnectTimeout):
+        return "connect_timeout"
+    if isinstance(exc, httpx.ConnectError):
+        cause = getattr(exc, "__cause__", None) or exc
+        err_no = getattr(cause, "errno", None)
+        if err_no == 16 or "Device or resource busy" in str(exc):
+            return "connect_error_ebusy"
+        return "connect_error"
+    if isinstance(exc, httpx.TimeoutException):
+        return "http_timeout"
+    if isinstance(exc, sqlite3.OperationalError):
+        msg = str(exc)
+        if "Device or resource busy" in msg or "os error 16" in msg:
+            return "operational_error_ebusy"
+        return "operational_error"
+    if isinstance(exc, OSError):
+        if exc.errno == 30:
+            return "filesystem_read_only"
+        if exc.errno == 16:
+            return "os_error_ebusy"
+        return "os_error"
+    if isinstance(exc, RuntimeError):
+        return "configuration_error"
+    return type(exc).__name__
+
+
+def get_db_status() -> dict[str, str | None]:
+    """Return sanitized database availability status without exposing secrets or URLs."""
+    return {
+        "status": "available" if _db_initialized else "unavailable",
+        "error_category": None if _db_initialized else _db_init_error_category,
+    }
+
+
+def reset_db_init_state():
+    """Reset cached DB initialization state (used when switching DB paths in tests)."""
+    global _db_initialized, _db_init_error_category
+    with _db_init_lock:
+        _db_initialized = False
+        _db_init_error_category = None
+
 
 def get_database_path() -> Path:
     """Resolve the active SQLite database path safely."""
@@ -33,15 +96,59 @@ def get_database_path() -> Path:
     return path
 
 
+def _open_raw_connection():
+    return open_connection(get_database_path())
+
+
 def get_connection():
     """Create a connection to either remote Turso (libSQL) or local SQLite."""
-    return open_connection(get_database_path())
+    ensure_db_initialized()
+    try:
+        return _open_raw_connection()
+    except (httpx.ConnectError, httpx.TimeoutException, OSError) as exc:
+        raise DatabaseUnavailableError(_sanitize_db_error_category(exc)) from exc
+
+
+def ensure_db_initialized(force: bool = False) -> bool:
+    """Thread-safe lazy database initialization; raises DatabaseUnavailableError on failure."""
+    global _db_initialized, _db_init_error_category
+    if _db_initialized and not force:
+        return True
+    with _db_init_lock:
+        if _db_initialized and not force:
+            return True
+        try:
+            _run_init_db()
+            _db_initialized = True
+            _db_init_error_category = None
+            return True
+        except Exception as exc:
+            _db_initialized = False
+            _db_init_error_category = _sanitize_db_error_category(exc)
+            logger.error(
+                "Database initialization failed (%s)",
+                _db_init_error_category,
+            )
+            raise DatabaseUnavailableError(_db_init_error_category) from exc
+
+
+def try_init_db() -> bool:
+    """Attempt DB initialization during startup without crashing the ASGI lifespan."""
+    try:
+        return ensure_db_initialized(force=True)
+    except DatabaseUnavailableError:
+        return False
 
 
 def init_db():
     """Create database tables and migrate existing databases."""
+    ensure_db_initialized(force=True)
 
-    with get_connection() as connection:
+
+def _run_init_db():
+    """Execute schema creation and idempotent migrations."""
+
+    with _open_raw_connection() as connection:
 
         connection.execute("""
             CREATE TABLE IF NOT EXISTS conversations (

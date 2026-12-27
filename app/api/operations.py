@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from app import database
 from app.auth import require_operator_auth
 from app.config import settings
+from app.db_driver import diagnose_turso_connectivity
 from app.services.brand_policy import (
     get_brand_policy,
     is_action_allowed,
@@ -28,6 +29,15 @@ router = APIRouter(
     tags=["Operations Dashboard"],
     dependencies=[Depends(require_operator_auth)],
 )
+
+
+@router.get("/diagnostics/db")
+def get_database_diagnostics():
+    """Protected diagnostic check for Turso DNS and outbound HTTPS connectivity."""
+    return {
+        "database": database.get_db_status(),
+        "connectivity": diagnose_turso_connectivity(),
+    }
 
 
 def _mask_phone(phone: str | None) -> str | None:

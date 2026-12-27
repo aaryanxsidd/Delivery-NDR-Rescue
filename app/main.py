@@ -3,16 +3,16 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import database
 from app.api.conversations import router as conversations_router
 from app.api.customer_chat import router as customer_chat_router
 from app.api.operations import cron_router, router as operations_router
 from app.api.public_demo import router as public_demo_router
 from app.auth import CSRF_HEADER_NAME, auth_router
 from app.config import settings, validate_startup_config
-from app.database import init_db
 from app.services.background_worker import background_worker
 
 
@@ -31,7 +31,7 @@ def require_eval_endpoints_enabled():
 async def lifespan(app: FastAPI):
     """Initialize application resources during startup."""
     validate_startup_config()
-    init_db()
+    database.try_init_db()
     if settings.ENABLE_BACKGROUND_WORKER:
         background_worker.start()
     try:
@@ -63,10 +63,23 @@ def create_app(frontend_dist_dir: Path | None = None) -> FastAPI:
             ],
         )
 
+    @application.exception_handler(database.DatabaseUnavailableError)
+    async def database_unavailable_handler(_request, exc: database.DatabaseUnavailableError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Database temporarily unavailable.",
+                "error_category": exc.error_category,
+            },
+        )
+
     @application.get("/health")
     def health_check():
+        db_status = database.get_db_status()
         return {
             "status": "healthy",
+            "database_status": db_status["status"],
+            "database_error": db_status["error_category"],
         }
 
     application.include_router(
