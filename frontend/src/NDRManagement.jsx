@@ -361,12 +361,16 @@ function NDRManagement({ isDemoMode = false }) {
         <div className="ndr-panel-heading">
           <div>
             <h2>Shipment records</h2>
-            <p>Live records retrieved from the TMS through FastAPI.</p>
+            <p>
+              {isDemoMode
+                ? 'Synthetic non-PII demo records (read-only preview, not live TMS).'
+                : 'Live records retrieved from the TMS through FastAPI.'}
+            </p>
           </div>
 
           <span className="ndr-connected-label">
             <span />
-            API connected
+            {isDemoMode ? 'Demo mode (synthetic)' : 'API connected'}
           </span>
         </div>
 
@@ -635,7 +639,9 @@ function NDRManagement({ isDemoMode = false }) {
 
       <div className="ndr-footnote">
         <AlertCircle size={15} />
-        Select an AWB to view the shipment details returned by TMS.
+        {isDemoMode
+          ? 'Select a demo AWB to view synthetic shipment details.'
+          : 'Select an AWB to view the shipment details returned by TMS.'}
       </div>
 
       {/* Shipment Details Modal */}

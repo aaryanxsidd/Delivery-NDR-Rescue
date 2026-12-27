@@ -434,11 +434,15 @@ function Overview({ isDemoMode = false }) {
           <div className="panel-heading">
             <div>
               <h2>Delivery performance</h2>
-              <p>Verified shipment outcomes recorded in SQLite</p>
+              <p>
+                {isDemoMode
+                  ? 'Synthetic shipment outcomes for public demo preview'
+                  : 'Verified shipment outcomes recorded in SQLite'}
+              </p>
             </div>
 
             <span className="panel-status-label">
-              {loading ? 'Loading' : analytics ? 'Live data' : 'Unavailable'}
+              {loading ? 'Loading' : isDemoMode ? 'Demo data' : analytics ? 'Live data' : 'Unavailable'}
             </span>
           </div>
 
@@ -540,10 +544,10 @@ function Overview({ isDemoMode = false }) {
         <div className="system-status-row">
           <div>
             <span className="status-indicator status-pending" />
-            Backend metrics
+            {isDemoMode ? 'Demo dataset' : 'Backend metrics'}
           </div>
           <strong>
-            {loading ? 'Checking...' : error ? 'Unavailable' : 'Connected'}
+            {loading ? 'Checking...' : error ? 'Unavailable' : isDemoMode ? 'Synthetic' : 'Connected'}
           </strong>
         </div>
 
@@ -552,7 +556,7 @@ function Overview({ isDemoMode = false }) {
             <span className="status-indicator status-pending" />
             TMS connection
           </div>
-          <strong>Not verified</strong>
+          <strong>{isDemoMode ? 'Disabled in demo' : 'Not verified'}</strong>
         </div>
       </section>
 
@@ -917,7 +921,7 @@ function Conversations({ isDemoMode = false }) {
             </div>
 
             <span className="panel-status-label">
-              {loading ? 'Loading...' : 'Connected'}
+              {loading ? 'Loading...' : isDemoMode ? 'Demo data' : 'Connected'}
             </span>
           </div>
 
@@ -1263,10 +1267,14 @@ function Analytics({ isDemoMode = false }) {
       <PageHeader
         eyebrow="BUSINESS INTELLIGENCE"
         title="Analytics"
-        description="Real metrics computed from verified outcomes in SQLite."
+        description={
+          isDemoMode
+            ? 'Synthetic demo metrics for read-only public preview.'
+            : 'Real metrics computed from verified outcomes in SQLite.'
+        }
         action={
           <span className="panel-status-label">
-            {loading ? 'Loading...' : error ? 'Error' : 'Live SQLite data'}
+            {loading ? 'Loading...' : error ? 'Error' : isDemoMode ? 'Synthetic demo data' : 'Live SQLite data'}
           </span>
         }
       />
