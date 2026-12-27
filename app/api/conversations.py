@@ -1,5 +1,6 @@
 
 import hashlib
+import os
 import uuid
 import logging
 import threading
@@ -162,8 +163,14 @@ def _check_eval_rate_limit(request: Request):
     except HTTPException:
         raise
     except Exception:
-        # Fallback to in-process bucket only if database is not yet initialized.
-        pass
+        if settings.REQUIRE_PRODUCTION_CONFIG or os.getenv("VERCEL") == "1":
+            logger.warning("Shared evaluation rate limiter unavailable in production")
+            raise HTTPException(
+                status_code=503,
+                detail="Evaluation rate limiting service temporarily unavailable.",
+            )
+        # Isolated fallback for local development/test only when DB is uninitialized.
+        logger.debug("Using local in-memory eval rate limiter fallback")
 
     now = time.monotonic()
     with _eval_rate_lock:

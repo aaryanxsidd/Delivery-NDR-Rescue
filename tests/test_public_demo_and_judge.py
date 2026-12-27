@@ -207,3 +207,37 @@ def test_eval_rate_limit_persists_in_db_and_ignores_spoofed_xff(monkeypatch):
         headers={"X-Forwarded-For": "3.3.3.3"},
     )
     assert res_blocked.status_code == 429
+
+
+def test_eval_rate_limit_db_unavailable_returns_503_in_production_and_falls_back_locally(monkeypatch):
+    from app import database
+    client = TestClient(app)
+    monkeypatch.setattr(settings, "ENABLE_EVAL_ENDPOINTS", True)
+    monkeypatch.setattr(conv_api, "_EVAL_RATE_MAX", 2)
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("DB unreachable")
+
+    monkeypatch.setattr(database, "check_and_record_eval_rate_limit", _boom)
+
+    # Production mode -> fail closed with 503, never fall back to process-local memory
+    monkeypatch.setattr(settings, "REQUIRE_PRODUCTION_CONFIG", True)
+    res_prod = client.post(
+        "/api/eval/conversations",
+        json={"awb": "AWB-PROD-1", "tms_api_key": "k"},
+    )
+    assert res_prod.status_code == 503
+
+    # Local development/test mode -> isolated in-memory fallback still enforces 429
+    monkeypatch.setattr(settings, "REQUIRE_PRODUCTION_CONFIG", False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    with conv_api._eval_rate_lock:
+        conv_api._eval_rate_buckets.clear()
+    mock_tms = MagicMock()
+    mock_tms.get_ndr_by_awb.return_value = None
+    mock_tms.get_shipment.return_value = {"awb": "AWB-LOC", "status": "NDR"}
+    monkeypatch.setattr(conv_api, "create_conversation_service", lambda _k: ConversationService(mock_tms))
+
+    assert client.post("/api/eval/conversations", json={"awb": "AWB-LOC-1", "tms_api_key": "k"}).status_code == 200
+    assert client.post("/api/eval/conversations", json={"awb": "AWB-LOC-2", "tms_api_key": "k"}).status_code == 200
+    assert client.post("/api/eval/conversations", json={"awb": "AWB-LOC-3", "tms_api_key": "k"}).status_code == 429
