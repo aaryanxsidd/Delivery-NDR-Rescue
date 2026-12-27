@@ -214,6 +214,12 @@ def test_lifespan_isolates_db_failure_and_reports_health_and_503(tmp_path, monke
         # 3. Diagnostic endpoint is protected without auth (401)
         assert client.get("/api/ops/diagnostics/db").status_code == 401
 
+        # 4. Authenticated /api/ops/ndr preserves HTTP 503 on DB unavailability (never 502)
+        ops_client = authenticate_client(client)
+        ndr_res = ops_client.get("/api/ops/ndr")
+        assert ndr_res.status_code == 503
+        assert ndr_res.json()["error_category"] == "connect_error_ebusy"
+
 
 def test_concurrent_db_initialization_runs_once_and_recovers_health(tmp_path, monkeypatch):
     import threading

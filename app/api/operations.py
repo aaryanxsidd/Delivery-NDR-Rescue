@@ -552,6 +552,8 @@ def list_ndr_records(
                             max_pages=20,
                             reserve_slots=5,
                         )
+                    except database.DatabaseUnavailableError:
+                        raise
                     except Exception:
                         logger.exception(
                             "Incremental NDR refresh failed"
@@ -606,6 +608,9 @@ def list_ndr_records(
         }
 
     except HTTPException:
+        raise
+
+    except database.DatabaseUnavailableError:
         raise
 
     except Exception:
