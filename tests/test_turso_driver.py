@@ -418,3 +418,76 @@ def test_migration_empty_nonempty_resume_conflicts_and_integrity(tmp_path, monke
             source_db, target_conn=partial_conn, dry_run=False, resume=True
         )
     partial_conn.close()
+
+
+def test_vercel_selects_turso_http_while_local_and_docker_preserve_libsql(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "TURSO_DATABASE_URL", "libsql://demo-org.turso.io")
+    monkeypatch.setattr(settings, "TURSO_AUTH_TOKEN", "test-turso-token")
+
+    fake_inner = MagicMock()
+    fake_inner.execute.return_value = SimpleNamespace(description=None, rowcount=0, lastrowid=None)
+    fake_libsql = SimpleNamespace(connect=MagicMock(return_value=fake_inner))
+    monkeypatch.setattr(db_driver, "_libsql", fake_libsql)
+
+    # 1. Local / Docker (VERCEL and VERCEL_ENV unset) -> native LibsqlCompatConnection
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    local_conn = db_driver.open_connection(tmp_path / "unused.db")
+    assert isinstance(local_conn, LibsqlCompatConnection)
+    fake_libsql.connect.assert_called_once_with(
+        "libsql://demo-org.turso.io", auth_token="test-turso-token"
+    )
+    fake_inner.execute.assert_called_with("PRAGMA foreign_keys = ON", ())
+
+    # 2. Vercel serverless (VERCEL=1) -> pure-Python TursoHttpConnection (bypasses _libsql)
+    fake_libsql.connect.reset_mock()
+    monkeypatch.setenv("VERCEL", "1")
+    vercel_conn = db_driver.open_connection(tmp_path / "unused.db")
+    assert isinstance(vercel_conn, TursoHttpConnection)
+    assert vercel_conn.http_url == "https://demo-org.turso.io"
+    fake_libsql.connect.assert_not_called()
+
+    # 3. Vercel preview/production (VERCEL_ENV=production) -> TursoHttpConnection
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    vercel_env_conn = db_driver.open_connection(tmp_path / "unused.db")
+    assert isinstance(vercel_env_conn, TursoHttpConnection)
+    fake_libsql.connect.assert_not_called()
+
+
+def test_turso_http_auth_binding_and_timeout_errors(monkeypatch):
+    # Auth failure (HTTP 401) -> OperationalError (not swallowed)
+    def _auth_fail_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("authorization") == "Bearer bad-token"
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    monkeypatch.setattr(
+        db_driver,
+        "_get_shared_http_client",
+        lambda url, tok, timeout: httpx.Client(
+            transport=httpx.MockTransport(_auth_fail_handler),
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+        ),
+    )
+    conn_auth = TursoHttpConnection("libsql://demo-org.turso.io/", "bad-token")
+    assert conn_auth.http_url == "https://demo-org.turso.io"
+    with pytest.raises(sqlite3.OperationalError, match="401"):
+        conn_auth.execute("SELECT ?", (42,))
+
+    # Timeout on read -> OperationalError; timeout on write -> TursoAmbiguousWriteError
+    def _timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("simulated timeout", request=request)
+
+    monkeypatch.setattr(
+        db_driver,
+        "_get_shared_http_client",
+        lambda url, tok, timeout: httpx.Client(
+            transport=httpx.MockTransport(_timeout_handler),
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+        ),
+    )
+    conn_to = TursoHttpConnection("libsql://demo-org.turso.io", "test-token")
+    with pytest.raises(sqlite3.OperationalError):
+        conn_to.execute("SELECT 1")
+    with pytest.raises(TursoAmbiguousWriteError):
+        conn_to.execute("INSERT INTO t (x) VALUES (?)", ("val",))

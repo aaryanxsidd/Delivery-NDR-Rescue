@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import os
 import sqlite3
 import threading
 import time
@@ -49,6 +50,11 @@ class DictRow(Mapping):
 def is_turso_configured() -> bool:
     """Return True when a remote Turso libSQL URL is configured."""
     return bool(settings.TURSO_DATABASE_URL)
+
+
+def is_vercel_serverless() -> bool:
+    """Return True when executing in Vercel's serverless runtime."""
+    return os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_ENV"))
 
 
 def normalize_turso_http_url(url: str) -> str:
@@ -677,11 +683,11 @@ def open_connection(local_db_path: Path):
             raise RuntimeError(
                 "TURSO_AUTH_TOKEN is required when TURSO_DATABASE_URL is set."
             )
-        if _libsql is not None:
-            conn = LibsqlCompatConnection(url, token)
-            conn.execute("PRAGMA foreign_keys = ON")
-            return conn
-        return TursoHttpConnection(url, token)
+        if is_vercel_serverless() or _libsql is None:
+            return TursoHttpConnection(url, token)
+        conn = LibsqlCompatConnection(url, token)
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
 
     local_db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(local_db_path, timeout=5.0)
