@@ -1,6 +1,8 @@
 
 from datetime import date
 
+import pytest
+
 from app.agents.conversation_agent import ConversationAgent
 from app.models.agent_decision import ActionType
 
@@ -349,3 +351,125 @@ def test_explicit_cancellation_still_triggers_rto():
     )
 
     assert result.action == ActionType.RTO
+
+
+# Phase 1: Multilingual responses, language detection & city extraction tests
+
+def test_hindi_reattempt_responds_in_hindi():
+    agent = make_agent()
+    result = agent.process_message("कल डिलीवरी कर दीजिए")
+
+    assert result.action == ActionType.REATTEMPT
+    assert result.language == "hi"
+    assert "सुबह" in result.response or "दोपहर" in result.response
+    assert "morning" not in result.response.lower()
+
+
+def test_hinglish_reattempt_responds_in_hinglish():
+    agent = make_agent()
+    result = agent.process_message("Kal deliver kar dena")
+
+    assert result.action == ActionType.REATTEMPT
+    assert result.language == "hinglish"
+    assert "subah" in result.response.lower()
+    assert "morning" not in result.response.lower()
+
+
+def test_tamil_reattempt_responds_in_tamil():
+    agent = make_agent()
+    result = agent.process_message("நாளை டெலிவரி செய்யுங்கள்")
+
+    assert result.action == ActionType.REATTEMPT
+    assert result.language == "ta"
+    assert "காலை" in result.response
+    assert "morning" not in result.response.lower()
+
+
+def test_language_persists_across_short_followup_turns():
+    agent = ConversationAgent()
+
+    first = agent.process_message("मेरा पता गलत है, Flat 12, MG Road")
+    assert first.language == "hi"
+
+    second = agent.process_message("560001")
+    assert second.language == "hi"
+    assert "पिनकोड" in second.response
+
+
+def test_extract_address_details_extracts_and_normalizes_city():
+    agent = ConversationAgent()
+
+    result = agent.extract_address_details(
+        "Flat 302, Indiranagar, Bangalore, near Metro Station, 560038"
+    )
+
+    assert result["city"] == "Bengaluru"
+    assert result["pincode"] == "560038"
+    assert result["landmark"] == "near Metro Station"
+    assert "Indiranagar" in result["line1"]
+
+
+def test_validate_city_accepts_valid_and_rejects_invalid():
+    assert ConversationAgent.validate_city("Pune") is True
+    assert ConversationAgent.validate_city("New Delhi") is True
+    assert ConversationAgent.validate_city("12345") is False
+    assert ConversationAgent.validate_city("") is False
+    assert ConversationAgent.validate_city(None) is False
+
+
+@pytest.mark.parametrize(
+    "msg,expected_landmark,expected_pin",
+    [
+        ("Flat 21, MG Road, Apollo Hospital ke paas, Pune, 411001", "Apollo Hospital ke paas", "411001"),
+        ("House 14, Sector 9, Metro Station ke samne, Delhi, 110001", "Metro Station ke samne", "110001"),
+        ("Block B, Indiranagar, HDFC Bank ke saamne, Bengaluru, 560001", "HDFC Bank ke saamne", "560001"),
+        ("Plot 8, Civil Lines, City Mall ke peeche, Jaipur, 302001", "City Mall ke peeche", "302001"),
+        ("Room 5, Andheri West, Shiv Mandir ke baju, Mumbai, 400058", "Shiv Mandir ke baju", "400058"),
+        ("मकान 12, गांधी नगर, मंदिर के पास, जयपुर, 302001", "मंदिर के पास", "302001"),
+        ("फ्लैट 302, साकेत, मेट्रो स्टेशन के सामने, दिल्ली, 110017", "मेट्रो स्टेशन के सामने", "110017"),
+        ("घर 9, पार्क स्ट्रीट, स्कूल के पीछे, कोलकाता, 700016", "स्कूल के पीछे", "700016"),
+        ("12 Anna Nagar, பாரதி பூங்கா அருகில், Chennai, 600040", "பாரதி பூங்கா அருகில்", "600040"),
+    ],
+)
+def test_extract_address_details_hindi_hinglish_and_tamil_landmarks(
+    msg, expected_landmark, expected_pin
+):
+    agent = ConversationAgent()
+    result = agent.extract_address_details(msg)
+    assert result["landmark"] == expected_landmark
+    assert result["pincode"] == expected_pin
+    assert result["line1"] is not None and len(result["line1"]) > 3
+
+
+def test_extract_address_details_ignores_generic_conversational_phrases():
+    agent = ConversationAgent()
+    result = agent.extract_address_details("Please deliver tomorrow morning, 560001")
+    assert result["landmark"] is None
+    assert result["pincode"] == "560001"
+
+
+@pytest.mark.parametrize(
+    "msg,expected_landmark",
+    [
+        ("Mera address sahi hai, lekin ghar mandir ke paas hai.", "mandir ke paas"),
+        ("Ghar school ke saamne hai.", "school ke saamne"),
+        ("My address is correct, but my house is near the temple.", "near the temple."),
+        ("घर मंदिर के पास है।", "मंदिर के पास"),
+    ],
+)
+def test_landmark_only_statements_do_not_pollute_line1(msg, expected_landmark):
+    agent = ConversationAgent()
+    result = agent.extract_address_details(msg)
+    assert result["landmark"] == expected_landmark
+    assert result["line1"] is None
+
+
+def test_valid_line1_preserved_when_followed_by_landmark_only_message():
+    agent = ConversationAgent()
+    agent.process_message("My address is wrong, Flat 12, Sector 5")
+    assert agent.address["line1"] == "Flat 12, Sector 5"
+
+    agent.process_message("Mera address sahi hai, lekin ghar mandir ke paas hai.")
+    assert agent.address["line1"] == "Flat 12, Sector 5"
+    assert agent.address["landmark"] == "mandir ke paas"
+

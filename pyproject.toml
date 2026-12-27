@@ -1,0 +1,5 @@
+[project]
+name = "dellivery-ndr-rescue"
+version = "0.1.0"
+description = "Dellivery NDR Rescue — WhatsApp-style COD NDR resolution platform"
+requires-python = ">=3.12,<3.13"

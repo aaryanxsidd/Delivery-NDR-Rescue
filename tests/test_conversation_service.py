@@ -565,3 +565,54 @@ def test_failed_reattempt_survives_restart_and_can_be_retried(
 
     # Successful operation clears the persisted request.
     assert database.get_pending_reattempt(conversation_id) is None
+
+
+def test_service_populates_city_from_pincode_lookup(tmp_path, monkeypatch):
+    conversation_id = "city-lookup-001"
+    awb = "AWBCITY01"
+    setup_test_conversation(tmp_path, monkeypatch, conversation_id, awb)
+
+    service, mock_tms = create_service(conversation_id)
+    mock_tms.check_pincode_serviceability.return_value = {
+        "serviceable": True,
+        "city": "Pune"
+    }
+
+    service.process_message(awb, "My address is wrong")
+    check_decision = service.process_message(
+        awb,
+        "Flat 101, Baner Road, near SBI ATM, 411045"
+    )
+    assert check_decision.city == "Pune"
+
+    confirm_decision = service.process_message(awb, "Yes, correct")
+    assert confirm_decision.action == ActionType.ADDRESS_UPDATE
+    mock_tms.update_address.assert_called_once_with(
+        awb=awb,
+        line1="Flat 101, Baner Road",
+        landmark="near SBI ATM",
+        city="Pune",
+        pincode="411045",
+        idempotency_key=service._address_idempotency_key(awb, confirm_decision),
+    )
+
+
+def test_service_localizes_reattempt_confirmation_and_schedule(tmp_path, monkeypatch):
+    conversation_id = "loc-reattempt-001"
+    awb = "AWBLOC01"
+    setup_test_conversation(tmp_path, monkeypatch, conversation_id, awb)
+
+    service, mock_tms = create_service(conversation_id)
+    service.agent.today = lambda: __import__("datetime").date(2026, 12, 28)
+
+    prompt = service.process_message(awb, "कल सुबह डिलीवरी कर दीजिए")
+    assert prompt.action == ActionType.REATTEMPT
+    assert prompt.language == "hi"
+    assert "सुबह" in prompt.response
+    assert "YES" in prompt.response
+
+    scheduled = service.process_message(awb, "हाँ")
+    assert scheduled.action == ActionType.REATTEMPT
+    assert scheduled.language == "hi"
+    assert "शेड्यूल" in scheduled.response
+    mock_tms.reattempt_shipment.assert_called_once()

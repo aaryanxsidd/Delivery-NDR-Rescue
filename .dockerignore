@@ -1,0 +1,33 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Version control & IDE
+.git
+.gitignore
+.vscode
+
+# Python environments & caches
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+**/.pytest_cache
+
+# Frontend dependencies & local build output (rebuilt in Docker stage)
+frontend/node_modules
+frontend/dist
+
+# Local databases, backups & raw datasets
+data/*.db
+data/*.db-*
+data/raw
+*.bak
+*.before_*
+
+# Logs & temporary files
+*.log
+tmp
+temp

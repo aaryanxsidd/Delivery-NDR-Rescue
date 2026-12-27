@@ -28,3 +28,19 @@ data/raw/
 
 # Local SQLite database
 data/*.db
+# Backup files
+*.bak
+
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/
+
+# Nested test caches
+**/.pytest_cache/
+# Local source backups
+*.before_*
+
+data/*.db-wal
+data/*.db-shm
+data/evaluation/
+scratch/

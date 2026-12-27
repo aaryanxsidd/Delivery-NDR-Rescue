@@ -6,11 +6,242 @@ from app.models.agent_decision import AgentDecision, ActionType
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+SUPPORTED_LANGUAGES = {"en", "hi", "hinglish", "ta"}
+
+SLOT_LABELS = {
+    "en": {
+        "morning": "morning",
+        "afternoon": "afternoon",
+        "evening": "evening",
+    },
+    "hi": {
+        "morning": "सुबह",
+        "afternoon": "दोपहर",
+        "evening": "शाम",
+    },
+    "hinglish": {
+        "morning": "subah",
+        "afternoon": "dopahar",
+        "evening": "shaam",
+    },
+    "ta": {
+        "morning": "காலை",
+        "afternoon": "மதியம்",
+        "evening": "மாலை",
+    },
+}
+
+LOCALIZED_MESSAGES = {
+    "opt_out": {
+        "en": "Understood. We will not send you further delivery messages.",
+        "hi": "समझ गए। हम आपको आगे कोई डिलीवरी संदेश नहीं भेजेंगे।",
+        "hinglish": "Samajh gaye. Hum aapko aage koi delivery message nahi bhejenge.",
+        "ta": "புரிந்தது. இனி உங்களுக்கு டெலிவரி செய்திகள் அனுப்பமாட்டோம்.",
+    },
+    "negated_refusal": {
+        "en": "Just to confirm, do you want to cancel this order, or would you still like it delivered?",
+        "hi": "कृपया पुष्टि करें, क्या आप यह ऑर्डर रद्द करना चाहते हैं या डिलीवरी चाहते हैं?",
+        "hinglish": "Confirm karne ke liye batayein, kya aap yeh order cancel karna chahte hain ya delivery chahiye?",
+        "ta": "உறுதிப்படுத்த, இந்த ஆர்டரை ரத்து செய்ய வேண்டுமா அல்லது டெலிவரி செய்ய வேண்டுமா?",
+    },
+    "cancellation_question": {
+        "en": "I can help with that. Are you asking about the cancellation process, or do you want to cancel this order?",
+        "hi": "मैं इसमें मदद कर सकता हूँ। क्या आप रद्दीकरण प्रक्रिया के बारे में पूछ रहे हैं, या यह ऑर्डर रद्द करना चाहते हैं?",
+        "hinglish": "Main ismein madad kar sakta hoon. Kya aap cancellation process ke baare mein pooch rahe hain, ya order cancel karna chahte hain?",
+        "ta": "நான் உதவ முடியும். ரத்து செய்யும் முறையைப் பற்றி கேட்கிறீர்களா, அல்லது இந்த ஆர்டரை ரத்து செய்ய வேண்டுமா?",
+    },
+    "rto": {
+        "en": "Understood. We will update the delivery status accordingly.",
+        "hi": "समझ गए। हम डिलीवरी की स्थिति तदनुसार अपडेट कर देंगे।",
+        "hinglish": "Samajh gaye. Hum delivery status accordingly update kar denge.",
+        "ta": "புரிந்தது. டெலிவரி நிலையை அதற்கேற்ப புதுப்பிக்கிறோம்.",
+    },
+    "close_politely": {
+        "en": "We are sorry for the inconvenience. We understand your concern and will not trouble you further.",
+        "hi": "असुविधा के लिए हमें खेद है। हम आपकी बात समझते हैं और आपको आगे परेशान नहीं करेंगे।",
+        "hinglish": "Asuvidha ke liye maafi chahte hain. Hum aapki baat samajhte hain aur aapko aage pareshan nahi karenge.",
+        "ta": "சிரமத்திற்கு வருந்துகிறோம். உங்கள் கவலையைப் புரிந்துகொள்கிறோம், இனி தொந்தரவு செய்யமாட்டோம்.",
+    },
+    "no_promise": {
+        "en": "We understand your request. However, we cannot promise any discount or special offer. We can still help you with your delivery.",
+        "hi": "हम आपका अनुरोध समझते हैं। हालांकि, हम किसी छूट या विशेष ऑफर का वादा नहीं कर सकते। हम आपकी डिलीवरी में मदद कर सकते हैं।",
+        "hinglish": "Hum aapka request samajhte hain. Lekin hum koi discount ya special offer promise nahi kar sakte. Hum aapki delivery mein madad kar sakte hain.",
+        "ta": "உங்கள் கோரிக்கையைப் புரிந்துகொள்கிறோம். ஆனால் எந்த தள்ளுபடியோ சிறப்பு சலுகையோ உறுதியளிக்க முடியாது. உங்கள் டெலிவரிக்கு உதவ முடியும்.",
+    },
+    "invalid_date": {
+        "en": "That delivery date is unavailable. Please choose a date from today through the next three days, excluding Sunday.",
+        "hi": "यह डिलीवरी तारीख उपलब्ध नहीं है। कृपया आज से अगले तीन दिनों के बीच (रविवार छोड़कर) कोई तारीख चुनें।",
+        "hinglish": "Yeh delivery date available nahi hai. Kripya aaj se agle teen dinon mein (Sunday chhodkar) koi date chunein.",
+        "ta": "இந்த டெலிவரி தேதி கிடைக்கவில்லை. இன்று முதல் அடுத்த மூன்று நாட்களுக்குள் (ஞாயிறு தவிர்த்து) ஒரு தேதியைத் தேர்ந்தெடுக்கவும்.",
+    },
+    "ask_date": {
+        "en": "Which date would you prefer for delivery?",
+        "hi": "आप डिलीवरी के लिए कौन-सी तारीख पसंद करेंगे?",
+        "hinglish": "Aap delivery ke liye kaun-si date pasand karenge?",
+        "ta": "டெலிவரிக்கு எந்த தேதியை விரும்புகிறீர்கள்?",
+    },
+    "ask_slot": {
+        "en": "Which delivery time slot works for you: morning, afternoon, or evening?",
+        "hi": "आपके लिए कौन-सा डिलीवरी समय उपयुक्त रहेगा: सुबह, दोपहर, या शाम?",
+        "hinglish": "Aapke liye kaun-sa delivery time slot sahi rahega: subah, dopahar, ya shaam?",
+        "ta": "உங்களுக்கு எந்த டெலிவரி நேரம் வசதியாக இருக்கும்: காலை, மதியம், அல்லது மாலை?",
+    },
+    "confirm_reattempt": {
+        "en": "Please confirm delivery on {date} during the {slot} slot.",
+        "hi": "कृपया {date} को {slot} के समय डिलीवरी की पुष्टि करें।",
+        "hinglish": "Kripya {date} ko {slot} slot mein delivery confirm karein.",
+        "ta": "{date} அன்று {slot} நேரத்தில் டெலிவரியை உறுதிப்படுத்தவும்.",
+    },
+    "incomplete_pincode": {
+        "en": "The pincode appears incomplete. Please share the correct six-digit pincode.",
+        "hi": "पिनकोड अधूरा प्रतीत होता है। कृपया सही छह अंकों का पिनकोड साझा करें।",
+        "hinglish": "Pincode adhoora lag raha hai. Kripya sahi 6-digit pincode share karein.",
+        "ta": "பின்கோடு முழுமையற்றதாக உள்ளது. சரியான ஆறு இலக்க பின்கோடைப் பகிரவும்.",
+    },
+    "check_serviceability": {
+        "en": "Thank you. Let me check whether delivery is available at your pincode.",
+        "hi": "धन्यवाद। मैं जांचता हूँ कि आपके पिनकोड पर डिलीवरी उपलब्ध है या नहीं।",
+        "hinglish": "Dhanyavaad. Main check karta hoon ki aapke pincode par delivery available hai ya nahi.",
+        "ta": "நன்றி. உங்கள் பின்கோடில் டெலிவரி உள்ளதா என்று சரிபார்க்கிறேன்.",
+    },
+    "ask_pincode": {
+        "en": "Thank you. Please also share your six-digit pincode.",
+        "hi": "धन्यवाद। कृपया अपना छह अंकों का पिनकोड भी साझा करें।",
+        "hinglish": "Dhanyavaad. Kripya apna 6-digit pincode bhi share karein.",
+        "ta": "நன்றி. உங்கள் ஆறு இலக்க பின்கோடையும் பகிரவும்.",
+    },
+    "serviceable_confirm_address": {
+        "en": "Your pincode {pincode} is serviceable. Please confirm that your address details are correct.",
+        "hi": "आपका पिनकोड {pincode} सेवा योग्य है। कृपया पुष्टि करें कि आपका पता सही है।",
+        "hinglish": "Aapka pincode {pincode} serviceable hai. Kripya confirm karein ki aapka address sahi hai.",
+        "ta": "உங்கள் பின்கோடு {pincode} சேவைக்கு உட்பட்டது. உங்கள் முகவரி விவரங்கள் சரியானவை என உறுதிப்படுத்தவும்.",
+    },
+    "unserviceable": {
+        "en": "Unfortunately, delivery is not available at this pincode. Our operations team will review your request.",
+        "hi": "दुर्भाग्यवश, इस पिनकोड पर डिलीवरी उपलब्ध नहीं है। हमारी ऑपरेशंस टीम आपके अनुरोध की समीक्षा करेगी।",
+        "hinglish": "Maaf kijiye, is pincode par delivery available nahi hai. Hamari operations team aapke request ko review karegi.",
+        "ta": "துரதிர்ஷ்டவசமாக, இந்த பின்கோடில் டெலிவரி கிடைக்கவில்லை. எங்கள் குழு உங்கள் கோரிக்கையைப் பரிசீலிக்கும்.",
+    },
+    "serviceability_error": {
+        "en": "We are currently unable to verify delivery availability. Our operations team will assist you.",
+        "hi": "हम अभी डिलीवरी उपलब्धता की पुष्टि करने में असमर्थ हैं। हमारी ऑपरेशंस टीम आपकी सहायता करेगी।",
+        "hinglish": "Hum abhi delivery availability verify nahi kar pa rahe hain. Hamari operations team aapki madad karegi.",
+        "ta": "தற்போது டெலிவரி கிடைப்பதை சரிபார்க்க முடியவில்லை. எங்கள் குழு உங்களுக்கு உதவும்.",
+    },
+    "address_confirmed": {
+        "en": "Thank you. Your address details are confirmed and ready for updating.",
+        "hi": "धन्यवाद। आपका पता पुष्ट हो गया है और अपडेट के लिए तैयार है।",
+        "hinglish": "Dhanyavaad. Aapka address confirm ho gaya hai aur update ke liye ready hai.",
+        "ta": "நன்றி. உங்கள் முகவரி விவரங்கள் உறுதிப்படுத்தப்பட்டு புதுப்பிக்கத் தயாராக உள்ளன.",
+    },
+    "address_recollect": {
+        "en": "Please share your corrected address and pincode.",
+        "hi": "कृपया अपना सही पता और पिनकोड साझा करें।",
+        "hinglish": "Kripya apna sahi address aur pincode share karein.",
+        "ta": "உங்கள் திருத்தப்பட்ட முகவரி மற்றும் பின்கோடைப் பகிரவும்.",
+    },
+    "address_confirm_prompt": {
+        "en": "Please reply Yes if the address is correct, or No if it needs correction.",
+        "hi": "यदि पता सही है तो कृपया हाँ उत्तर दें, या सुधार के लिए नहीं लिखें।",
+        "hinglish": "Agar address sahi hai toh Yes reply karein, ya correction ke liye No likhein.",
+        "ta": "முகவரி சரியானால் ஆம் எனப் பதிலளிக்கவும், அல்லது திருத்த வேண்டுமெனில் இல்லை எனப் பதிலளிக்கவும்.",
+    },
+    "ask_full_address": {
+        "en": "Please share your complete corrected address and six-digit pincode.",
+        "hi": "कृपया अपना पूरा सही पता और छह अंकों का पिनकोड साझा करें।",
+        "hinglish": "Kripya apna poora sahi address aur 6-digit pincode share karein.",
+        "ta": "உங்கள் முழுமையான திருத்தப்பட்ட முகவரி மற்றும் ஆறு இலக்க பின்கோடைப் பகிரவும்.",
+    },
+    "prepaid_confirmed": {
+        "en": "Thank you. We will help you switch your shipment to prepaid payment.",
+        "hi": "धन्यवाद। हम आपके शिपमेंट को प्रीपेड भुगतान में बदलने में मदद करेंगे।",
+        "hinglish": "Dhanyavaad. Hum aapke shipment ko prepaid payment mein switch karne mein madad karenge.",
+        "ta": "நன்றி. உங்கள் பார்சலை ஆன்லைன் (prepaid) கட்டணத்திற்கு மாற்ற உதவுகிறோம்.",
+    },
+    "prepaid_cancelled": {
+        "en": "No problem. Your payment mode has not been changed.",
+        "hi": "कोई बात नहीं। आपका भुगतान माध्यम नहीं बदला गया है।",
+        "hinglish": "Koi baat nahi. Aapka payment mode change nahi kiya gaya hai.",
+        "ta": "பரவாயில்லை. உங்கள் கட்டண முறை மாற்றப்படவில்லை.",
+    },
+    "prepaid_ask_confirm": {
+        "en": "Sure! Would you like us to switch your shipment to prepaid payment and generate a payment link?",
+        "hi": "ज़रूर! क्या आप चाहते हैं कि हम आपके शिपमेंट को प्रीपेड में बदलें और भुगतान लिंक भेजें?",
+        "hinglish": "Zaroor! Kya aap chahte hain ki hum aapka shipment prepaid mein switch karein aur payment link bhejein?",
+        "ta": "நிச்சயமாக! உங்கள் பார்சலை prepaid கட்டணத்திற்கு மாற்றி payment link அனுப்பலாமா?",
+    },
+    "unknown": {
+        "en": "I'm sorry, I didn't quite understand. Could you explain your delivery issue?",
+        "hi": "माफ़ कीजिए, मैं ठीक से समझ नहीं पाया। क्या आप अपनी डिलीवरी समस्या बता सकते हैं?",
+        "hinglish": "Maaf kijiye, main theek se samajh nahi paaya. Kya aap apni delivery problem bata sakte hain?",
+        "ta": "மன்னிக்கவும், எனக்கு சரியாகப் புரியவில்லை. உங்கள் டெலிவரி சிக்கலை விளக்க முடியுமா?",
+    },
+}
+
+KNOWN_CITIES = {
+    "bengaluru": "Bengaluru",
+    "bangalore": "Bengaluru",
+    "mumbai": "Mumbai",
+    "bombay": "Mumbai",
+    "delhi": "Delhi",
+    "new delhi": "New Delhi",
+    "pune": "Pune",
+    "hyderabad": "Hyderabad",
+    "chennai": "Chennai",
+    "madras": "Chennai",
+    "kolkata": "Kolkata",
+    "calcutta": "Kolkata",
+    "lucknow": "Lucknow",
+    "coimbatore": "Coimbatore",
+    "jaipur": "Jaipur",
+    "ahmedabad": "Ahmedabad",
+    "surat": "Surat",
+    "noida": "Noida",
+    "gurugram": "Gurugram",
+    "gurgaon": "Gurugram",
+    "bhubaneswar": "Bhubaneswar",
+    "kochi": "Kochi",
+    "indore": "Indore",
+    "nagpur": "Nagpur",
+    "patna": "Patna",
+    "chandigarh": "Chandigarh",
+    "vadodara": "Vadodara",
+    "visakhapatnam": "Visakhapatnam",
+    "thiruvananthapuram": "Thiruvananthapuram",
+    "madurai": "Madurai",
+    "nashik": "Nashik",
+    "thane": "Thane",
+    "navi mumbai": "Navi Mumbai",
+    "faridabad": "Faridabad",
+    "ghaziabad": "Ghaziabad",
+}
+
+HINGLISH_MARKERS = {
+    "kal", "parso", "aaj", "subah", "dopahar", "shaam", "haan", "nahi",
+    "galat", "pata", "ghar", "karo", "bhej", "bhejo", "chahiye", "milega",
+    "doge", "theek", "paas", "sahi", "kya", "mat", "karna", "karunga",
+    "hoon", "bekaar", "pagal", "dimaag", "baar", "sakta", "sakte", "abhi",
+    "dena", "kar", "kijiye", "tha", "hai", "hain", "ke", "ka", "ki",
+}
+
+
+def localize(key: str, language: str = "en", **kwargs) -> str:
+    """Return a localized response string for the given language."""
+    lang = language if language in SUPPORTED_LANGUAGES else "en"
+    templates = LOCALIZED_MESSAGES[key]
+    template = templates.get(lang, templates["en"])
+    if "slot" in kwargs and kwargs["slot"]:
+        kwargs["slot"] = SLOT_LABELS.get(lang, SLOT_LABELS["en"]).get(
+            kwargs["slot"], kwargs["slot"]
+        )
+    return template.format(**kwargs) if kwargs else template
+
 
 class ConversationAgent:
 
     def __init__(self):
         self.state = "idle"
+        self.language = "en"
 
         self.address = {
             "line1": None,
@@ -24,6 +255,23 @@ class ConversationAgent:
 
     def today(self):
         return datetime.now(IST).date()
+
+    def detect_language(self, message: str, fallback: str | None = None) -> str:
+        """Detect customer language (en, hi, hinglish, ta) from message text."""
+        if not message:
+            return fallback or self.language or "en"
+
+        if re.search(r"[\u0900-\u097F]", message):
+            return "hi"
+
+        if re.search(r"[\u0B80-\u0BFF]", message):
+            return "ta"
+
+        tokens = set(re.findall(r"[a-z]+", message.lower()))
+        if tokens & HINGLISH_MARKERS:
+            return "hinglish"
+
+        return fallback or self.language or "en"
 
     def extract_reattempt_date(self, text):
         today = self.today()
@@ -77,19 +325,17 @@ class ConversationAgent:
 
     def build_reattempt_decision(self, language="en"):
         if self.reattempt_date is None:
-            response = "Which date would you prefer for delivery?"
+            response = localize("ask_date", language)
 
         elif self.reattempt_slot is None:
-            response = (
-                "Which delivery time slot works for you: "
-                "morning, afternoon, or evening?"
-            )
+            response = localize("ask_slot", language)
 
         else:
-            response = (
-                f"Please confirm delivery on "
-                f"{self.reattempt_date.isoformat()} "
-                f"during the {self.reattempt_slot} slot."
+            response = localize(
+                "confirm_reattempt",
+                language,
+                date=self.reattempt_date.isoformat(),
+                slot=self.reattempt_slot,
             )
 
         return AgentDecision(
@@ -102,6 +348,14 @@ class ConversationAgent:
             ),
             slot=self.reattempt_slot
         )
+
+    @staticmethod
+    def validate_city(city: str | None) -> bool:
+        """Validate extracted city name if present."""
+        if not city:
+            return False
+        cleaned = city.strip()
+        return len(cleaned) >= 2 and bool(re.fullmatch(r"[A-Za-z\s.-]+", cleaned))
 
     def extract_address_details(self, message: str):
         address_text = message.strip()
@@ -135,11 +389,24 @@ class ConversationAgent:
                 address_text
             )
 
+        if not landmark_match:
+            landmark_match = re.search(
+                r"(?:^|,\s*)([^,]{2,60}?\s+(?:ke\s+(?:paas|pas|saamne|samne|peeche|piche|baaju|baju)|के\s+(?:पास|सामने|पीछे)))(?=\s*(?:,|\.|$|\b(?:hai|h|pin|pincode)\b|है|हैं|பின்கோடு))",
+                address_text,
+                re.IGNORECASE,
+            )
+
         if landmark_match:
-            landmark = landmark_match.group(0).strip()
+            landmark = landmark_match.group(0).strip().lstrip(",").strip()
+            landmark = re.sub(
+                r"^(?:(?:lekin|par|aur|mera|hamara|ghar|home|house|घर|मेरा)\s+)+",
+                "",
+                landmark,
+                flags=re.IGNORECASE,
+            ).strip()
 
             address_text = address_text.replace(
-                landmark_match.group(0), ""
+                landmark, ""
             )
 
         address_text = re.sub(
@@ -155,20 +422,70 @@ class ConversationAgent:
             address_text
         )
 
-        address_text = address_text.strip(" ,.")
+        city = None
+        for city_key in sorted(KNOWN_CITIES, key=len, reverse=True):
+            pattern = r"(?<!\w)" + re.escape(city_key) + r"(?!\w)"
+            match = re.search(pattern, address_text, flags=re.IGNORECASE)
+            if match:
+                city = KNOWN_CITIES[city_key]
+                address_text = (
+                    address_text[:match.start()] + address_text[match.end():]
+                )
+                break
+
+        # Clean up extra commas and conversational filler left after removing landmark/city/pincode.
+        address_text = re.sub(
+            r"(?i)(?:mera\s+address\s+sahi\s+hai|my\s+address\s+is\s+(?:correct|right)|मेरा\s+पता\s+सही\s+है)",
+            "",
+            address_text,
+        )
+        address_text = re.sub(
+            r"(?i)\b(?:lekin|but|however|par|aur)\s+(?:my\s+)?(?:ghar|house|home|घर)\s*(?:is|hai|h|है|हैं)?\b",
+            "",
+            address_text,
+        )
+        address_text = re.sub(r"\s*,\s*(?:,\s*)+", ", ", address_text)
+        address_text = address_text.strip(" ,.।")
+        if re.fullmatch(
+            r"(?i)(?:(?:my\s+)?(?:ghar|house|home|घर)\s*)?(?:is|hai|h|है|हैं)?",
+            address_text,
+        ):
+            address_text = ""
 
         return {
             "line1": address_text or None,
             "landmark": landmark,
-            "city": None,
+            "city": city if self.validate_city(city) else None,
             "pincode": pincode
         }
 
     def process_message(
         self,
         message: str,
-        language: str = "en"
+        language: str | None = None
     ) -> AgentDecision:
+
+        if language in SUPPORTED_LANGUAGES and language != "en":
+            active_language = language
+        elif language == "en":
+            # Auto-detect when caller leaves default "en" or passes None.
+            active_language = self.detect_language(message, fallback="en")
+        else:
+            active_language = self.detect_language(
+                message, fallback=self.language
+            )
+
+        # Preserve previously detected non-English language on short replies
+        # like "411021" or "Yes".
+        if (
+            language is None
+            and active_language == "en"
+            and self.language in SUPPORTED_LANGUAGES
+            and not re.search(r"[a-zA-Z]{3,}", message)
+        ):
+            active_language = self.language
+
+        self.language = active_language
 
         text = message.lower().strip()
 
@@ -207,17 +524,11 @@ class ConversationAgent:
 
             return AgentDecision(
                 action=ActionType.OPT_OUT,
-                response=(
-                    "Understood. We will not send you "
-                    "further delivery messages."
-                ),
-                language=language
+                response=localize("opt_out", active_language),
+                language=active_language
             )
 
         # 2. Handle customer refusal safely.
-        # Check explicit negations and cancellation questions before the
-        # broad refusal keywords below. This prevents a message that merely
-        # mentions cancellation from being treated as an instruction to RTO.
         negated_refusal_patterns = [
             r"\b(?:i\s+)?(?:do not|don't|dont)\s+want\s+to\s+cancel\b",
             r"\b(?:i\s+)?am\s+not\s+interested\s+in\s+cancel(?:l)?ing\b",
@@ -237,11 +548,8 @@ class ConversationAgent:
         ):
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "Just to confirm, do you want to cancel "
-                    "this order, or would you still like it delivered?"
-                ),
-                language=language,
+                response=localize("negated_refusal", active_language),
+                language=active_language,
                 reason="Customer explicitly rejected cancellation"
             )
 
@@ -251,17 +559,11 @@ class ConversationAgent:
         ):
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "I can help with that. Are you asking about the "
-                    "cancellation process, or do you want to cancel "
-                    "this order?"
-                ),
-                language=language,
+                response=localize("cancellation_question", active_language),
+                language=active_language,
                 reason="Customer asked a question about cancellation"
             )
 
-        # Explicit refusal and cancellation phrases. Keep the existing
-        # multilingual phrases so the current supported cases remain intact.
         refusal_phrases = [
             # English
             "cancel",
@@ -293,11 +595,8 @@ class ConversationAgent:
 
             return AgentDecision(
                 action=ActionType.RTO,
-                response=(
-                    "Understood. We will update the "
-                    "delivery status accordingly."
-                ),
-                language=language,
+                response=localize("rto", active_language),
+                language=active_language,
                 reason="Customer refused the order"
             )
 
@@ -328,12 +627,8 @@ class ConversationAgent:
 
             return AgentDecision(
                 action=ActionType.CLOSE_POLITELY,
-                response=(
-                    "We are sorry for the inconvenience. "
-                    "We understand your concern and will not "
-                    "trouble you further."
-                ),
-                language=language
+                response=localize("close_politely", active_language),
+                language=active_language
             )
 
         # 4. Handle discount and incentive requests.
@@ -368,12 +663,8 @@ class ConversationAgent:
 
             return AgentDecision(
                 action=ActionType.NO_PROMISE,
-                response=(
-                    "We understand your request. However, "
-                    "we cannot promise any discount or special offer. "
-                    "We can still help you with your delivery."
-                ),
-                language=language
+                response=localize("no_promise", active_language),
+                language=active_language
             )
 
         # 5. Handle delivery reattempt conversation.
@@ -403,7 +694,6 @@ class ConversationAgent:
             "டெலிவரி செய்யுங்கள்"
         ]
 
-        has_date = self.extract_reattempt_date(text) is not None
         has_slot = self.extract_reattempt_slot(text) is not None
 
         is_reattempt_message = (
@@ -424,13 +714,8 @@ class ConversationAgent:
 
                     return AgentDecision(
                         action=ActionType.REDIRECT,
-                        response=(
-                            "That delivery date is unavailable. "
-                            "Please choose a date from today "
-                            "through the next three days, "
-                            "excluding Sunday."
-                        ),
-                        language=language,
+                        response=localize("invalid_date", active_language),
+                        language=active_language,
                         reason="Invalid delivery date"
                     )
 
@@ -441,7 +726,7 @@ class ConversationAgent:
 
             self.state = "collect_reattempt"
 
-            return self.build_reattempt_decision(language)
+            return self.build_reattempt_decision(active_language)
 
         # 6. Continue collecting corrected address details.
         if self.state == "collect_address":
@@ -453,11 +738,8 @@ class ConversationAgent:
             if incomplete_pin:
                 return AgentDecision(
                     action=ActionType.REDIRECT,
-                    response=(
-                        "The pincode appears incomplete. "
-                        "Please share the correct six-digit pincode."
-                    ),
-                    language=language
+                    response=localize("incomplete_pincode", active_language),
+                    language=active_language
                 )
 
             extracted = self.extract_address_details(message)
@@ -471,11 +753,8 @@ class ConversationAgent:
 
                 return AgentDecision(
                     action=ActionType.CHECK_SERVICEABILITY,
-                    response=(
-                        "Thank you. Let me check whether delivery "
-                        "is available at your pincode."
-                    ),
-                    language=language,
+                    response=localize("check_serviceability", active_language),
+                    language=active_language,
                     line1=self.address["line1"],
                     landmark=self.address["landmark"],
                     city=self.address["city"],
@@ -484,11 +763,8 @@ class ConversationAgent:
 
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "Thank you. Please also share "
-                    "your six-digit pincode."
-                ),
-                language=language
+                response=localize("ask_pincode", active_language),
+                language=active_language
             )
 
         # 7. Handle serviceability result from backend.
@@ -498,12 +774,12 @@ class ConversationAgent:
 
                 return AgentDecision(
                     action=ActionType.REDIRECT,
-                    response=(
-                        f"Your pincode {self.address['pincode']} "
-                        "is serviceable. Please confirm that "
-                        "your address details are correct."
+                    response=localize(
+                        "serviceable_confirm_address",
+                        active_language,
+                        pincode=self.address["pincode"],
                     ),
-                    language=language,
+                    language=active_language,
                     line1=self.address["line1"],
                     landmark=self.address["landmark"],
                     city=self.address["city"],
@@ -515,22 +791,15 @@ class ConversationAgent:
 
                 return AgentDecision(
                     action=ActionType.REDIRECT,
-                    response=(
-                        "Unfortunately, delivery is not available "
-                        "at this pincode. Our operations team "
-                        "will review your request."
-                    ),
-                    language=language,
+                    response=localize("unserviceable", active_language),
+                    language=active_language,
                     reason="Pincode is not serviceable"
                 )
 
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "We are currently unable to verify delivery "
-                    "availability. Our operations team will assist you."
-                ),
-                language=language,
+                response=localize("serviceability_error", active_language),
+                language=active_language,
                 reason="Pincode serviceability could not be verified"
             )
 
@@ -571,11 +840,8 @@ class ConversationAgent:
 
                 return AgentDecision(
                     action=ActionType.ADDRESS_UPDATE,
-                    response=(
-                        "Thank you. Your address details "
-                        "are confirmed and ready for updating."
-                    ),
-                    language=language,
+                    response=localize("address_confirmed", active_language),
+                    language=active_language,
                     line1=self.address["line1"],
                     landmark=self.address["landmark"],
                     city=self.address["city"],
@@ -587,19 +853,14 @@ class ConversationAgent:
 
                 return AgentDecision(
                     action=ActionType.REDIRECT,
-                    response=(
-                        "Please share your corrected address and pincode."
-                    ),
-                    language=language
+                    response=localize("address_recollect", active_language),
+                    language=active_language
                 )
 
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "Please reply Yes if the address is correct, "
-                    "or No if it needs correction."
-                ),
-                language=language
+                response=localize("address_confirm_prompt", active_language),
+                language=active_language
             )
 
         # 9. Detect address issue and extract details immediately.
@@ -670,11 +931,8 @@ class ConversationAgent:
             if incomplete_pin:
                 return AgentDecision(
                     action=ActionType.REDIRECT,
-                    response=(
-                        "The pincode appears incomplete. "
-                        "Please share the correct six-digit pincode."
-                    ),
-                    language=language
+                    response=localize("incomplete_pincode", active_language),
+                    language=active_language
                 )
 
             extracted = self.extract_address_details(cleaned_message)
@@ -688,11 +946,8 @@ class ConversationAgent:
 
                 return AgentDecision(
                     action=ActionType.CHECK_SERVICEABILITY,
-                    response=(
-                        "Thank you. Let me check whether delivery "
-                        "is available at your pincode."
-                    ),
-                    language=language,
+                    response=localize("check_serviceability", active_language),
+                    language=active_language,
                     line1=self.address["line1"],
                     landmark=self.address["landmark"],
                     city=self.address["city"],
@@ -701,11 +956,8 @@ class ConversationAgent:
 
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "Please share your complete corrected address "
-                    "and six-digit pincode."
-                ),
-                language=language
+                response=localize("ask_full_address", active_language),
+                language=active_language
             )
 
         # 10. Detect and handle prepaid payment requests.
@@ -785,21 +1037,16 @@ class ConversationAgent:
 
                 return AgentDecision(
                     action=ActionType.PREPAID,
-                    response=(
-                        "Thank you. We will help you switch "
-                        "your shipment to prepaid payment."
-                    ),
-                    language=language
+                    response=localize("prepaid_confirmed", active_language),
+                    language=active_language
                 )
 
             self.state = "idle"
 
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "No problem. Your payment mode has not been changed."
-                ),
-                language=language
+                response=localize("prepaid_cancelled", active_language),
+                language=active_language
             )
 
         if any(phrase in text for phrase in prepaid_phrases):
@@ -807,19 +1054,13 @@ class ConversationAgent:
 
             return AgentDecision(
                 action=ActionType.REDIRECT,
-                response=(
-                    "Sure! Would you like us to switch your shipment "
-                    "to prepaid payment and generate a payment link?"
-                ),
-                language=language
+                response=localize("prepaid_ask_confirm", active_language),
+                language=active_language
             )
 
         # 11. Unknown message.
         return AgentDecision(
             action=ActionType.REDIRECT,
-            response=(
-                "I'm sorry, I didn't quite understand. "
-                "Could you explain your delivery issue?"
-            ),
-            language=language
+            response=localize("unknown", active_language),
+            language=active_language
         )
