@@ -4,6 +4,7 @@
   "buildCommand": "cd frontend && npm ci && npm run build",
   "outputDirectory": "frontend/dist",
   "rewrites": [
+    { "source": "/api/node-db-diag", "destination": "/api/node-db-diag.mjs" },
     { "source": "/api/(.*)", "destination": "/api/index.py" },
     { "source": "/health", "destination": "/api/index.py" },
     {
