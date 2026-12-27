@@ -365,28 +365,28 @@ function Overview({ isDemoMode = false }) {
     {
       title: 'Total conversations',
       value: metrics?.total_conversations ?? '—',
-      subtitle: 'Conversations stored in database',
+      subtitle: isDemoMode ? 'Synthetic demo conversations (read-only)' : 'Conversations stored in database',
       icon: MessagesSquare,
       accent: 'navy',
     },
     {
       title: 'Resolved conversations',
       value: metrics?.resolved_conversations ?? '—',
-      subtitle: 'Marked as resolved',
+      subtitle: isDemoMode ? 'Synthetic demo outcomes' : 'Marked as resolved',
       icon: CheckCircle2,
       accent: 'green',
     },
     {
       title: 'Awaiting action',
       value: metrics?.awaiting_action ?? '—',
-      subtitle: 'Waiting for an action',
+      subtitle: isDemoMode ? 'Synthetic pending follow-ups' : 'Waiting for an action',
       icon: AlertCircle,
       accent: 'amber',
     },
     {
       title: 'Human takeovers',
       value: metrics?.human_takeovers ?? '—',
-      subtitle: 'Under operator control',
+      subtitle: isDemoMode ? 'Synthetic escalated cases' : 'Under operator control',
       icon: ShieldCheck,
       accent: 'blue',
     },
@@ -395,13 +395,17 @@ function Overview({ isDemoMode = false }) {
   return (
     <div className="page-content">
       <PageHeader
-        eyebrow="OPERATIONS OVERVIEW"
-        title="Good day, Administrator"
-        description="Here's what's happening across your delivery operations."
+        eyebrow={isDemoMode ? 'PUBLIC DEMO OVERVIEW' : 'OPERATIONS OVERVIEW'}
+        title={isDemoMode ? 'Public Demo Overview' : 'Good day, Administrator'}
+        description={
+          isDemoMode
+            ? 'Synthetic non-PII delivery operations preview (not connected to live TMS or database).'
+            : "Here's what's happening across your delivery operations."
+        }
         action={
           <div className="date-indicator">
             <Clock3 size={16} />
-            Database metrics
+            {isDemoMode ? 'Synthetic demo metrics' : 'Database metrics'}
           </div>
         }
       />

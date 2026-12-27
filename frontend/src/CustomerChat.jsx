@@ -52,6 +52,8 @@ export default function CustomerChat() {
   const [error, setError] = useState('')
   const [inputText, setInputText] = useState('')
   const [demoEnabled, setDemoEnabled] = useState(false)
+  const [publicDemoChat, setPublicDemoChat] = useState(false)
+  const [stateToken, setStateToken] = useState('')
   const [demoChecked, setDemoChecked] = useState(false)
 
   const [demoReason, setDemoReason] = useState('CUSTOMER_NOT_REACHABLE')
@@ -87,10 +89,22 @@ export default function CustomerChat() {
       } else {
         try {
           const res = await fetch('/api/chat/demo/status')
+          let enabled = false
           if (res.ok) {
             const data = await res.json()
-            if (active) setDemoEnabled(Boolean(data.demo_enabled))
+            enabled = Boolean(data.demo_enabled)
           }
+          if (!enabled) {
+            const pubRes = await fetch('/api/demo/chat/status')
+            if (pubRes.ok) {
+              const pubData = await pubRes.json()
+              if (pubData.demo_enabled && active) {
+                setPublicDemoChat(true)
+                enabled = true
+              }
+            }
+          }
+          if (active) setDemoEnabled(enabled)
         } catch {
           // Ignore network errors on status check
         } finally {
@@ -110,7 +124,8 @@ export default function CustomerChat() {
     setError('')
     setLoading(true)
     try {
-      const res = await fetch('/api/chat/demo/start', {
+      const endpoint = publicDemoChat ? '/api/demo/chat/start' : '/api/chat/demo/start'
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -124,7 +139,12 @@ export default function CustomerChat() {
         throw new Error(body.detail || 'Demo mode is unavailable.')
       }
       const data = await res.json()
-      setToken(data.token)
+      if (publicDemoChat) {
+        setStateToken(data.state_token || '')
+        setToken('public-demo')
+      } else {
+        setToken(data.token)
+      }
       setSession(data)
     } catch (err) {
       setError(err.message || 'Failed to start demo chat.')
@@ -140,19 +160,28 @@ export default function CustomerChat() {
     setSending(true)
     setError('')
     try {
-      const res = await fetch('/api/chat/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ text: trimmed }),
-      })
+      const res = publicDemoChat
+        ? await fetch('/api/demo/chat/message', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ state_token: stateToken, text: trimmed }),
+          })
+        : await fetch('/api/chat/messages', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ text: trimmed }),
+          })
       if (!res.ok) {
         const body = await res.json().catch(() => ({}))
         throw new Error(body.detail || 'Failed to send message.')
       }
       const data = await res.json()
+      if (publicDemoChat && data.state_token) {
+        setStateToken(data.state_token)
+      }
       setSession(data)
       setInputText('')
     } catch (err) {
@@ -295,10 +324,16 @@ export default function CustomerChat() {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, color: '#0f172a' }}>
                   <Sparkles size={18} color="#075e54" />
-                  <span>Local Synthetic Customer Chat Demo</span>
+                  <span>
+                    {publicDemoChat
+                      ? 'Public Synthetic Customer Chat Demo (Ephemeral)'
+                      : 'Local Synthetic Customer Chat Demo'}
+                  </span>
                 </div>
                 <p style={{ margin: 0, fontSize: '13px', color: '#475569' }}>
-                  Start an isolated local demo conversation using synthetic NDR data. No real TMS records are modified.
+                  {publicDemoChat
+                    ? 'Interactive synthetic demo using the multilingual NDR agent. Ephemeral session only — messages are not saved to a database and no live TMS actions are executed.'
+                    : 'Start an isolated local demo conversation using synthetic NDR data. No real TMS records are modified.'}
                 </p>
 
                 <label style={{ fontSize: '12px', fontWeight: 600, color: '#334155' }}>
@@ -496,6 +531,7 @@ export default function CustomerChat() {
                     onClick={() => {
                       setSession(null)
                       setToken('')
+                      setStateToken('')
                       setError('')
                     }}
                     style={{

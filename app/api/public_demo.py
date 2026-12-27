@@ -1,7 +1,21 @@
-from fastapi import APIRouter, HTTPException, Query
+import base64
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from datetime import date, datetime, timezone
 
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from app.agents.conversation_agent import SUPPORTED_LANGUAGES
+from app.api.conversations import OPENING_GREETINGS
+from app.api.customer_chat import _SyntheticDemoTMS, _chat_signing_key
 from app.config import settings
-from app.services.brand_policy import load_brand_policies
+from app.models.agent_decision import ActionType
+from app.services.brand_policy import get_brand_policy, load_brand_policies, resolve_brand_language
+from app.services.conversation_service import ConversationService
 
 router = APIRouter(prefix="/api/demo", tags=["Public Demo (Read-Only)"])
 
@@ -380,3 +394,193 @@ def demo_brands():
             "disabled_actions": sorted(pol.disabled_actions),
         }
     return {"demo_mode": True, "brands": list(unique.values())}
+
+
+class PublicDemoChatStartRequest(BaseModel):
+    reason_code: str = "CUSTOMER_NOT_REACHABLE"
+    language: str = "en"
+    brand: str = "Wakefit"
+
+
+class PublicDemoChatMessageRequest(BaseModel):
+    state_token: str = Field(min_length=10, max_length=16000)
+    text: str = Field(min_length=1, max_length=2000)
+
+
+def _sign_demo_state(state: dict, ttl_seconds: int = 3600) -> str:
+    payload = {
+        "scope": "public_demo_stateless_chat",
+        "exp": int(time.time()) + ttl_seconds,
+        "state": state,
+    }
+    payload_b64 = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    sig = hmac.new(
+        _chat_signing_key(), payload_b64.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def _verify_demo_state(token: str) -> dict:
+    if not token or "." not in token:
+        raise HTTPException(status_code=401, detail="Invalid or missing demo chat token.")
+    payload_b64, sig = token.split(".", 1)
+    expected_sig = hmac.new(
+        _chat_signing_key(), payload_b64.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        raise HTTPException(status_code=401, detail="Invalid demo chat token.")
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")))
+    except Exception:
+        raise HTTPException(status_code=401, detail="Malformed demo chat token.")
+    if payload.get("scope") != "public_demo_stateless_chat":
+        raise HTTPException(status_code=401, detail="Invalid demo chat token scope.")
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Demo chat session has expired.")
+    state = payload.get("state")
+    if not isinstance(state, dict):
+        raise HTTPException(status_code=401, detail="Invalid demo chat state.")
+    return state
+
+
+@router.get("/chat/status")
+def public_demo_chat_status():
+    _require_demo_enabled()
+    return {
+        "demo_enabled": True,
+        "ephemeral": True,
+        "notice": "Ephemeral synthetic demo chat — messages are not persisted to a database and no live TMS writes occur.",
+    }
+
+
+@router.post("/chat/start")
+def public_demo_chat_start(body: PublicDemoChatStartRequest):
+    _require_demo_enabled()
+    reason = body.reason_code.strip().upper()
+    if reason not in OPENING_GREETINGS:
+        reason = "DEFAULT"
+    requested_lang = body.language.strip().lower()
+    if requested_lang not in SUPPORTED_LANGUAGES:
+        requested_lang = "en"
+
+    policies = load_brand_policies(settings.BRAND_POLICIES_JSON)
+    policy = get_brand_policy(body.brand, overrides=policies)
+    lang = resolve_brand_language(body.brand, requested_lang, overrides=policies)
+    greeting = OPENING_GREETINGS[reason].get(lang) or OPENING_GREETINGS[reason]["en"]
+
+    cid = f"demo-stateless-{uuid.uuid4().hex[:10]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    initial_messages = [{"id": 1, "sender": "assistant", "text": greeting, "created_at": now_iso}]
+
+    state = {
+        "cid": cid,
+        "awb": "DLV-DEMO-CHAT-0001",
+        "brand": body.brand,
+        "brand_display_name": policy.display_name,
+        "reason_code": reason,
+        "agent_state": "idle",
+        "language": lang,
+        "address": {"line1": None, "landmark": None, "city": None, "pincode": None},
+        "reattempt_date": None,
+        "reattempt_slot": None,
+        "pending_reattempt": None,
+        "opted_out": False,
+        "resolution_status": "open",
+        "messages": initial_messages,
+    }
+    state_token = _sign_demo_state(state)
+    return {
+        "demo_mode": True,
+        "ephemeral": True,
+        "state_token": state_token,
+        "conversation_id": cid,
+        "awb_masked": "****0001",
+        "brand_display_name": policy.display_name,
+        "language": lang,
+        "human_takeover": False,
+        "opted_out": False,
+        "resolution_status": "open",
+        "messages": initial_messages,
+    }
+
+
+@router.post("/chat/message")
+def public_demo_chat_message(body: PublicDemoChatMessageRequest):
+    _require_demo_enabled()
+    state = _verify_demo_state(body.state_token)
+    if state.get("opted_out"):
+        raise HTTPException(status_code=403, detail="You have opted out of delivery messages.")
+
+    trimmed = body.text.strip()
+    if not trimmed:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    service = ConversationService(_SyntheticDemoTMS())
+    service.agent.state = state.get("agent_state", "idle")
+    service.agent.language = state.get("language", "en")
+    service.agent.address = dict(state.get("address") or {})
+    raw_date = state.get("reattempt_date")
+    if raw_date:
+        try:
+            service.agent.reattempt_date = date.fromisoformat(raw_date)
+        except ValueError:
+            service.agent.reattempt_date = None
+    service.agent.reattempt_slot = state.get("reattempt_slot")
+    service.pending_reattempt = state.get("pending_reattempt")
+
+    decision = service.process_message(awb=state["awb"], message=trimmed)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    msgs = list(state.get("messages") or [])
+    next_id = (msgs[-1]["id"] + 1) if msgs else 1
+    msgs.append({"id": next_id, "sender": "customer", "text": trimmed, "created_at": now_iso})
+
+    opted_out = decision.action == ActionType.OPT_OUT
+    resolution_status = state.get("resolution_status", "open")
+    if decision.action in (
+        ActionType.REATTEMPT,
+        ActionType.ADDRESS_UPDATE,
+        ActionType.PREPAID,
+        ActionType.RTO,
+        ActionType.OPT_OUT,
+        ActionType.CLOSE_POLITELY,
+    ):
+        resolution_status = "resolved"
+
+    if decision.response:
+        msgs.append({"id": next_id + 1, "sender": "assistant", "text": decision.response, "created_at": now_iso})
+
+    # Keep token compact by retaining the most recent 24 messages
+    msgs = msgs[-24:]
+    new_state = {
+        "cid": state["cid"],
+        "awb": state["awb"],
+        "brand": state.get("brand", "Wakefit"),
+        "brand_display_name": state.get("brand_display_name", "Wakefit"),
+        "reason_code": state.get("reason_code", "CUSTOMER_NOT_REACHABLE"),
+        "agent_state": service.agent.state,
+        "language": getattr(service.agent, "language", "en") or "en",
+        "address": dict(service.agent.address or {}),
+        "reattempt_date": service.agent.reattempt_date.isoformat() if service.agent.reattempt_date else None,
+        "reattempt_slot": service.agent.reattempt_slot,
+        "pending_reattempt": getattr(service, "pending_reattempt", None),
+        "opted_out": opted_out,
+        "resolution_status": resolution_status,
+        "messages": msgs,
+    }
+    new_token = _sign_demo_state(new_state)
+    return {
+        "demo_mode": True,
+        "ephemeral": True,
+        "state_token": new_token,
+        "conversation_id": new_state["cid"],
+        "awb_masked": "****0001",
+        "brand_display_name": new_state["brand_display_name"],
+        "language": new_state["language"],
+        "human_takeover": False,
+        "opted_out": opted_out,
+        "resolution_status": resolution_status,
+        "action": decision.action.value,
+        "messages": msgs,
+    }

@@ -241,3 +241,65 @@ def test_eval_rate_limit_db_unavailable_returns_503_in_production_and_falls_back
     assert client.post("/api/eval/conversations", json={"awb": "AWB-LOC-1", "tms_api_key": "k"}).status_code == 200
     assert client.post("/api/eval/conversations", json={"awb": "AWB-LOC-2", "tms_api_key": "k"}).status_code == 200
     assert client.post("/api/eval/conversations", json={"awb": "AWB-LOC-3", "tms_api_key": "k"}).status_code == 429
+
+
+def test_stateless_public_demo_chat_completes_without_database_and_rejects_tampering(monkeypatch):
+    from app import database
+    client = TestClient(app)
+
+    monkeypatch.setattr(settings, "ENABLE_PUBLIC_DEMO", True)
+    monkeypatch.setattr(settings, "ENABLE_DEMO_CHAT", False)
+
+    # Simulate database completely unavailable
+    def _db_down(*_args, **_kwargs):
+        raise database.DatabaseUnavailableError("operational_error_ebusy")
+
+    monkeypatch.setattr(database, "get_connection", _db_down)
+
+    status_res = client.get("/api/demo/chat/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["demo_enabled"] is True
+    assert status_res.json()["ephemeral"] is True
+
+    start_res = client.post(
+        "/api/demo/chat/start",
+        json={"reason_code": "COD_NOT_READY", "language": "en", "brand": "Wakefit"},
+    )
+    assert start_res.status_code == 200
+    start_body = start_res.json()
+    assert start_body["ephemeral"] is True
+    assert start_body["awb_masked"] == "****0001"
+    state_token = start_body["state_token"]
+
+    # Tampered token rejected with 401
+    bad_res = client.post(
+        "/api/demo/chat/message",
+        json={"state_token": state_token + "tamper", "text": "Switch to prepaid"},
+    )
+    assert bad_res.status_code == 401
+
+    # Valid multi-turn synthetic conversation completes without DB
+    msg1_res = client.post(
+        "/api/demo/chat/message",
+        json={"state_token": state_token, "text": "Switch to prepaid"},
+    )
+    assert msg1_res.status_code == 200
+    msg1_body = msg1_res.json()
+    assert len(msg1_body["messages"]) == 3
+
+    msg2_res = client.post(
+        "/api/demo/chat/message",
+        json={"state_token": msg1_body["state_token"], "text": "Yes"},
+    )
+    assert msg2_res.status_code == 200
+    msg2_body = msg2_res.json()
+    assert msg2_body["action"] == "prepaid"
+    assert msg2_body["resolution_status"] == "resolved"
+    assert len(msg2_body["messages"]) == 5
+
+    # Real customer chat token validation remains enforced
+    assert client.get("/api/chat/session").status_code == 401
+
+    # Disabled public demo -> 404
+    monkeypatch.setattr(settings, "ENABLE_PUBLIC_DEMO", False)
+    assert client.get("/api/demo/chat/status").status_code == 404
