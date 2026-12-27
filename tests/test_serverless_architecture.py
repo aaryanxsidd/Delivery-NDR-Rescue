@@ -132,3 +132,41 @@ def test_cron_tick_requires_secret_and_runs_idempotently(monkeypatch):
     )
     assert res_dup.status_code == 200
     assert res_dup.json()["ok"] is True
+
+
+def test_vercel_python_dependency_manifest_and_entrypoint():
+    import json
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+
+    assert project["requires-python"] == ">=3.12,<3.13"
+    deps = project.get("dependencies", [])
+    assert deps, "pyproject.toml [project].dependencies must not be empty for Vercel uv builds"
+
+    def _norm(dep: str) -> str:
+        return dep.strip().replace('"', "'").replace(" ", "")
+
+    normalized_deps = [_norm(d) for d in deps]
+    req_lines = [
+        _norm(line)
+        for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert set(normalized_deps) == set(req_lines)
+
+    joined = "\n".join(normalized_deps)
+    for pkg in ("fastapi==", "uvicorn[standard]==", "httpx==", "python-dotenv==", "cryptography==", "pydantic==", "libsql-py=="):
+        assert pkg in joined
+    assert "libsql-py==1.0.0;python_version<'3.14'" in normalized_deps
+
+    vercel_cfg = json.loads((root / "vercel.json").read_text(encoding="utf-8"))
+    rewrites = {(r["source"], r["destination"]) for r in vercel_cfg.get("rewrites", [])}
+    assert ("/api/(.*)", "/api/index.py") in rewrites
+    assert ("/health", "/api/index.py") in rewrites
+
+    from api.index import app as vercel_app
+    assert vercel_app.title == "Dellivery NDR Rescue"

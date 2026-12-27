@@ -3,3 +3,12 @@ name = "dellivery-ndr-rescue"
 version = "0.1.0"
 description = "Dellivery NDR Rescue — WhatsApp-style COD NDR resolution platform"
 requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.168.5",
+    "uvicorn[standard]==0.58.0",
+    "httpx==0.29.0",
+    "python-dotenv==1.2.4",
+    "cryptography==51.0.1",
+    "pydantic==2.14.4",
+    "libsql-py==1.0.0; python_version < '3.14'",
+]
