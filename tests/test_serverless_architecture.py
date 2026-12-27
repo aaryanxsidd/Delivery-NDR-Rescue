@@ -165,8 +165,8 @@ def test_vercel_python_dependency_manifest_and_entrypoint():
 
     vercel_cfg = json.loads((root / "vercel.json").read_text(encoding="utf-8"))
     rewrites = {(r["source"], r["destination"]) for r in vercel_cfg.get("rewrites", [])}
-    assert ("/api/(.*)", "/api/index.py") in rewrites
-    assert ("/health", "/api/index.py") in rewrites
+    assert ("/api/(.*)", "https://dellivery-ndr-rescue-api-3rd0.onrender.com/api/$1") in rewrites
+    assert ("/health", "https://dellivery-ndr-rescue-api-3rd0.onrender.com/health") in rewrites
 
     from api.index import app as vercel_app
     assert vercel_app.title == "Dellivery NDR Rescue"

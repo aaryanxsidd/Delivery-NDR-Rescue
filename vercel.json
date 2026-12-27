@@ -4,9 +4,14 @@
   "buildCommand": "cd frontend && npm ci && npm run build",
   "outputDirectory": "frontend/dist",
   "rewrites": [
-    { "source": "/api/node-db-diag", "destination": "/api/node-db-diag.mjs" },
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
-    { "source": "/health", "destination": "/api/index.py" },
+    {
+      "source": "/api/(.*)",
+      "destination": "https://dellivery-ndr-rescue-api-3rd0.onrender.com/api/$1"
+    },
+    {
+      "source": "/health",
+      "destination": "https://dellivery-ndr-rescue-api-3rd0.onrender.com/health"
+    },
     {
       "source": "/((?!api/|health$|assets/|favicon\\.svg|icons\\.svg).*)",
       "destination": "/index.html"
