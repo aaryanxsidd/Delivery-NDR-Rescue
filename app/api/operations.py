@@ -1161,7 +1161,6 @@ def _verify_cron_secret(authorization: str | None = Header(default=None)):
         raise HTTPException(status_code=403, detail="Invalid cron authorization.")
 
 
-@cron_router.get("/tick", dependencies=[Depends(_verify_cron_secret)])
 @cron_router.post("/tick", dependencies=[Depends(_verify_cron_secret)])
 def run_scheduled_tick():
     """Idempotently execute outbox jobs, due reminders, and incremental NDR ingestion."""

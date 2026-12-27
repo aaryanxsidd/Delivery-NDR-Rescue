@@ -14,6 +14,7 @@ TABLES_IN_ORDER = [
         "conversation_id", "awb", "created_at", "agent_state",
         "agent_address", "human_takeover", "resolution_status",
         "language", "reattempt_date", "reattempt_slot", "resolved_at", "brand",
+        "tms_api_key_encrypted",
     ]),
     ("messages", "id", ["id", "conversation_id", "sender", "message_text", "created_at"]),
     ("opt_outs", "awb", ["awb", "created_at"]),
@@ -46,6 +47,7 @@ TABLES_IN_ORDER = [
     ]),
     ("conversation_locks", "conversation_id", ["conversation_id", "owner_id", "expires_at"]),
     ("tms_rate_limit_slots", "id", ["id", "ts"]),
+    ("eval_rate_limit_slots", "id", ["id", "client_key", "ts"]),
 ]
 
 AUTOINCREMENT_TABLES = ("messages", "reminders", "shipment_events")
@@ -101,7 +103,8 @@ def ensure_target_schema(target_conn):
             reattempt_date TEXT,
             reattempt_slot TEXT,
             resolved_at TEXT,
-            brand TEXT
+            brand TEXT,
+            tms_api_key_encrypted TEXT
         )
     """)
     target_conn.execute("""
@@ -242,6 +245,13 @@ def ensure_target_schema(target_conn):
     target_conn.execute("""
         CREATE TABLE IF NOT EXISTS tms_rate_limit_slots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL NOT NULL
+        )
+    """)
+    target_conn.execute("""
+        CREATE TABLE IF NOT EXISTS eval_rate_limit_slots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_key TEXT NOT NULL,
             ts REAL NOT NULL
         )
     """)

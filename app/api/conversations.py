@@ -1,4 +1,5 @@
 
+import hashlib
 import uuid
 import logging
 import threading
@@ -145,9 +146,28 @@ _eval_rate_lock = threading.Lock()
 def _check_eval_rate_limit(request: Request):
     """Protect public /api/eval/* endpoints against abuse without blocking judge suites."""
     ip = request.client.host if (request.client and request.client.host) else "unknown"
+    client_key = hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16]
+    try:
+        allowed = database.check_and_record_eval_rate_limit(
+            client_key,
+            max_requests=_EVAL_RATE_MAX,
+            window_seconds=_EVAL_RATE_WINDOW,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Evaluation rate limit exceeded. Please retry shortly.",
+            )
+        return
+    except HTTPException:
+        raise
+    except Exception:
+        # Fallback to in-process bucket only if database is not yet initialized.
+        pass
+
     now = time.monotonic()
     with _eval_rate_lock:
-        bucket = _eval_rate_buckets.setdefault(ip, deque())
+        bucket = _eval_rate_buckets.setdefault(client_key, deque())
         while bucket and now - bucket[0] >= _EVAL_RATE_WINDOW:
             bucket.popleft()
         if len(bucket) >= _EVAL_RATE_MAX:
@@ -181,11 +201,19 @@ def create_conversation_service(api_key: str):
 
 def restore_conversation_service(
     conversation_id: str,
-    api_key: str
+    api_key: str | None = None
 ):
     """Restore agent and pending reattempt state from SQLite."""
 
-    service = create_conversation_service(api_key)
+    effective_key = (
+        api_key
+        or database.get_conversation_tms_key(conversation_id)
+        or settings.TMS_API_KEY
+    )
+    if not effective_key:
+        raise ValueError("Missing TMS API key for conversation restoration")
+
+    service = create_conversation_service(effective_key)
 
     # Attach conversation ID for pending reattempt persistence.
     service.conversation_id = conversation_id
@@ -290,6 +318,7 @@ def create_conversation(request: CreateConversationRequest):
             conversation_id=conversation_id,
             awb=awb,
             brand=brand,
+            tms_api_key=request.tms_api_key,
         )
 
         if lang != "en" and hasattr(service, "agent"):
@@ -387,7 +416,11 @@ def send_message(
 
         if service is None:
 
-            api_key = request.tms_api_key or settings.TMS_API_KEY
+            api_key = (
+                request.tms_api_key
+                or database.get_conversation_tms_key(conversation_id)
+                or settings.TMS_API_KEY
+            )
 
             if not api_key:
                 raise HTTPException(

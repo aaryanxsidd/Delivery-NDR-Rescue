@@ -114,9 +114,21 @@ def test_cron_tick_requires_secret_and_runs_idempotently(monkeypatch):
         "app.services.reminder_service.process_due_reminders",
         lambda: {"delivered": 0, "escalated": 0},
     )
-    res = client.get(
+    assert client.get(
+        "/api/cron/tick",
+        headers={"Authorization": "Bearer super-cron-secret-123"},
+    ).status_code in (404, 405)
+
+    res = client.post(
         "/api/cron/tick",
         headers={"Authorization": "Bearer super-cron-secret-123"},
     )
     assert res.status_code == 200
     assert res.json()["ok"] is True
+
+    res_dup = client.post(
+        "/api/cron/tick",
+        headers={"Authorization": "Bearer super-cron-secret-123"},
+    )
+    assert res_dup.status_code == 200
+    assert res_dup.json()["ok"] is True

@@ -29,6 +29,7 @@ def configure_test_environment(monkeypatch):
     try:
         from app import database
         database.clear_tms_rate_limit_slots_db()
+        database.clear_eval_rate_limit_slots_db()
     except Exception:
         pass
 

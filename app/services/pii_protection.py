@@ -79,6 +79,27 @@ def decrypt_address(stored_value: str | None) -> dict:
     return json.loads(stored_value)
 
 
+def encrypt_secret(value: str) -> str:
+    """Encrypt a sensitive API key/secret with Fernet before DB storage."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("Secret value must be a non-empty string.")
+    encrypted = _get_fernet().encrypt(value.encode("utf-8"))
+    return ENCRYPTED_PREFIX + encrypted.decode("ascii")
+
+
+def decrypt_secret(stored_value: str | None) -> str | None:
+    """Decrypt a Fernet-encrypted secret; never accepts unencrypted plaintext."""
+    if not stored_value:
+        return None
+    if not stored_value.startswith(ENCRYPTED_PREFIX):
+        return None
+    token = stored_value[len(ENCRYPTED_PREFIX):]
+    try:
+        return _get_fernet().decrypt(token.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError):
+        return None
+
+
 def redact_message(message: str) -> str:
     """Redact common personal identifiers before message storage."""
 

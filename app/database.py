@@ -11,6 +11,8 @@ from app.services.pii_protection import (
     ENCRYPTED_PREFIX,
     encrypt_address,
     decrypt_address,
+    encrypt_secret,
+    decrypt_secret,
     redact_message,
 )
 
@@ -217,6 +219,14 @@ def init_db():
             )
         """)
 
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS eval_rate_limit_slots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_key TEXT NOT NULL,
+                ts REAL NOT NULL
+            )
+        """)
+
         # Migrate existing databases safely.
         columns = {
             row["name"]
@@ -241,6 +251,12 @@ def init_db():
             connection.execute("""
                 ALTER TABLE conversations
                 ADD COLUMN human_takeover INTEGER NOT NULL DEFAULT 0
+            """)
+
+        if "tms_api_key_encrypted" not in columns:
+            connection.execute("""
+                ALTER TABLE conversations
+                ADD COLUMN tms_api_key_encrypted TEXT
             """)
 
         if "resolution_status" not in columns:
@@ -318,8 +334,14 @@ def init_db():
                 )
 
 
-def create_conversation(conversation_id: str, awb: str, brand: str | None = None):
+def create_conversation(
+    conversation_id: str,
+    awb: str,
+    brand: str | None = None,
+    tms_api_key: str | None = None,
+):
     """Save a new conversation."""
+    encrypted_key = encrypt_secret(tms_api_key) if tms_api_key else None
 
     with get_connection() as connection:
         connection.execute(
@@ -332,9 +354,10 @@ def create_conversation(conversation_id: str, awb: str, brand: str | None = None
                 agent_address,
                 human_takeover,
                 resolution_status,
-                brand
+                brand,
+                tms_api_key_encrypted
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 conversation_id,
@@ -350,6 +373,7 @@ def create_conversation(conversation_id: str, awb: str, brand: str | None = None
                 0,
                 "open",
                 brand,
+                encrypted_key,
             )
         )
 
@@ -399,6 +423,7 @@ def get_conversation(conversation_id: str):
             return None
 
         conversation = dict(result)
+        conversation.pop("tms_api_key_encrypted", None)
 
         conversation["agent_address"] = decrypt_address(
             conversation.get("agent_address")
@@ -1910,3 +1935,80 @@ def clear_tms_rate_limit_slots_db():
     """Clear DB rate-limit slots (for test isolation)."""
     with get_connection() as connection:
         connection.execute("DELETE FROM tms_rate_limit_slots")
+
+
+def get_conversation_tms_key(
+    conversation_id: str,
+    ttl_seconds: int = 86400,
+) -> str | None:
+    """
+    Decrypt and return the stored per-conversation TMS API key if within TTL.
+    Returns None when missing, expired, or undecryptable.
+    """
+    with get_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT tms_api_key_encrypted, created_at
+            FROM conversations
+            WHERE conversation_id = ?
+            """,
+            (conversation_id,),
+        ).fetchone()
+
+    if not row:
+        return None
+
+    encrypted = row["tms_api_key_encrypted"]
+    if not encrypted:
+        return None
+
+    created_at_raw = row["created_at"]
+    if created_at_raw and ttl_seconds > 0:
+        try:
+            created_at = datetime.fromisoformat(str(created_at_raw))
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - created_at).total_seconds()
+            if age > ttl_seconds:
+                return None
+        except ValueError:
+            return None
+
+    return decrypt_secret(encrypted)
+
+
+def check_and_record_eval_rate_limit(
+    client_key: str,
+    max_requests: int = 120,
+    window_seconds: int = 60,
+) -> bool:
+    """
+    Atomically check and record an evaluation API request slot in the database.
+    Returns True if allowed, False if rate limit exceeded.
+    """
+    import time as _time
+    now = _time.time()
+    cutoff = now - window_seconds
+    with get_connection() as connection:
+        connection.execute(
+            "DELETE FROM eval_rate_limit_slots WHERE ts <= ?",
+            (cutoff,),
+        )
+        row = connection.execute(
+            "SELECT COUNT(*) AS cnt FROM eval_rate_limit_slots WHERE client_key = ?",
+            (client_key,),
+        ).fetchone()
+        count = int(row["cnt"]) if row else 0
+        if count >= max_requests:
+            return False
+        connection.execute(
+            "INSERT INTO eval_rate_limit_slots (client_key, ts) VALUES (?, ?)",
+            (client_key, now),
+        )
+        return True
+
+
+def clear_eval_rate_limit_slots_db():
+    """Clear DB eval rate-limit slots (for test isolation)."""
+    with get_connection() as connection:
+        connection.execute("DELETE FROM eval_rate_limit_slots")

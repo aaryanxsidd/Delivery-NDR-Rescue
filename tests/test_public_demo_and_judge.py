@@ -107,10 +107,103 @@ def test_judge_eval_anonymous_access_rate_limit_and_no_secret_leak(monkeypatch, 
 
     assert secret_judge_key not in caplog.text
 
-    # Rate limit triggers 429 when bucket reaches _EVAL_RATE_MAX
+    # Rate limit triggers 429 when DB slots reach _EVAL_RATE_MAX
+    from app import database
+    database.clear_eval_rate_limit_slots_db()
     monkeypatch.setattr(conv_api, "_EVAL_RATE_MAX", 2)
     with conv_api._eval_rate_lock:
         conv_api._eval_rate_buckets.clear()
     assert client.post("/api/eval/conversations", json={"awb": "A1", "tms_api_key": "k"}).status_code == 200
     assert client.post("/api/eval/conversations", json={"awb": "A2", "tms_api_key": "k"}).status_code == 200
     assert client.post("/api/eval/conversations", json={"awb": "A3", "tms_api_key": "k"}).status_code == 429
+
+
+def test_judge_conversation_continuity_across_serverless_instances(monkeypatch, caplog):
+    from app import database
+    database.clear_eval_rate_limit_slots_db()
+    client = TestClient(app)
+    secret_judge_key = "judge-serverless-secret-42"
+
+    monkeypatch.setattr(settings, "ENABLE_EVAL_ENDPOINTS", True)
+    mock_tms = MagicMock()
+    mock_tms.get_ndr_by_awb.return_value = {
+        "ndr_id": "NDR-CONT-1",
+        "awb": "AWB-CONT-1",
+        "reason_code": "COD_NOT_READY",
+    }
+    mock_tms.get_shipment.return_value = {"awb": "AWB-CONT-1", "status": "NDR"}
+
+    captured_keys = []
+
+    def _make_service(api_key: str):
+        captured_keys.append(api_key)
+        return ConversationService(mock_tms)
+
+    monkeypatch.setattr(conv_api, "create_conversation_service", _make_service)
+
+    with caplog.at_level(logging.DEBUG):
+        res_start = client.post(
+            "/api/eval/conversations",
+            json={"awb": "AWB-CONT-1", "tms_api_key": secret_judge_key},
+        )
+        assert res_start.status_code == 200
+        cid = res_start.json()["conversation_id"]
+
+        # Verify encrypted storage and non-exposure in get_conversation()
+        with database.get_connection() as conn:
+            row = conn.execute(
+                "SELECT tms_api_key_encrypted FROM conversations WHERE conversation_id = ?",
+                (cid,),
+            ).fetchone()
+        assert row is not None
+        assert row["tms_api_key_encrypted"].startswith("enc:v1:")
+        assert secret_judge_key not in row["tms_api_key_encrypted"]
+        conv_dict = database.get_conversation(cid)
+        assert "tms_api_key_encrypted" not in conv_dict
+
+        # Simulate cold serverless instance B: clear in-memory services and global TMS_API_KEY
+        conv_api.active_services.clear()
+        monkeypatch.setattr(settings, "TMS_API_KEY", "")
+
+        res_msg = client.post(
+            f"/api/eval/conversations/{cid}/messages",
+            json={"text": "Switch to prepaid"},
+        )
+        assert res_msg.status_code == 200
+        assert set(res_msg.json().keys()) == {"messages"}
+        assert secret_judge_key not in res_msg.text
+
+    assert captured_keys == [secret_judge_key, secret_judge_key]
+    assert secret_judge_key not in caplog.text
+
+
+def test_eval_rate_limit_persists_in_db_and_ignores_spoofed_xff(monkeypatch):
+    from app import database
+    database.clear_eval_rate_limit_slots_db()
+    client = TestClient(app)
+
+    monkeypatch.setattr(settings, "ENABLE_EVAL_ENDPOINTS", True)
+    monkeypatch.setattr(conv_api, "_EVAL_RATE_MAX", 2)
+    mock_tms = MagicMock()
+    mock_tms.get_ndr_by_awb.return_value = None
+    mock_tms.get_shipment.return_value = {"awb": "AWB-RL", "status": "NDR"}
+    monkeypatch.setattr(conv_api, "create_conversation_service", lambda _k: ConversationService(mock_tms))
+
+    for i, xff in enumerate(["1.1.1.1", "2.2.2.2"], start=1):
+        with conv_api._eval_rate_lock:
+            conv_api._eval_rate_buckets.clear()
+        res = client.post(
+            "/api/eval/conversations",
+            json={"awb": f"AWB-RL-{i}", "tms_api_key": "k"},
+            headers={"X-Forwarded-For": xff},
+        )
+        assert res.status_code == 200
+
+    with conv_api._eval_rate_lock:
+        conv_api._eval_rate_buckets.clear()
+    res_blocked = client.post(
+        "/api/eval/conversations",
+        json={"awb": "AWB-RL-3", "tms_api_key": "k"},
+        headers={"X-Forwarded-For": "3.3.3.3"},
+    )
+    assert res_blocked.status_code == 429
